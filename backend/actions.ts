@@ -1,0 +1,383 @@
+import {
+  battle,
+  clamp,
+  drawings,
+  effects,
+  fogs,
+  piece,
+  privileged,
+  visibleMark,
+  walls,
+  weatherKinds,
+  weatherLimit,
+  type Asset,
+  type Board,
+  type Catalog,
+  type Grid,
+  type Mark,
+  type Piece,
+  type Point,
+  type Scene,
+  type Weather,
+} from '../src/model.ts'
+import { sight } from './sight.ts'
+
+export function requireThat(ok: unknown, code = 'INVALID_PARAMS', message = '参数无效'): asserts ok {
+  if (!ok) throw Object.assign(new Error(message), { code })
+}
+export const allow = (ok: unknown) => requireThat(ok, 'PERMISSION_DENIED', '没有操作权限')
+export const fresh = (ok: unknown) => requireThat(ok, 'REVISION_CONFLICT', '对象已变更，请重新操作')
+export const uid = () => `v${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+export const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
+const num = (n: unknown, lo: number, hi: number) => {
+  requireThat(typeof n === 'number' && Number.isFinite(n) && n >= lo && n <= hi)
+  return n
+}
+const text = (v: unknown, max = 64) => {
+  requireThat(typeof v === 'string' && v.length <= max)
+  return v.trim()
+}
+const color = (v: string) => {
+  requireThat(typeof v === 'string' && /^#[a-f\d]{6}$/i.test(v))
+  return v
+}
+const one = (v: string, list: string[]) => {
+  requireThat(list.includes(v))
+  return v
+}
+const point = (p: Point, b: Board) => ({ x: num(p?.x, 0, b.width), y: num(p?.y, 0, b.height) })
+export function grid(g: Grid): Grid {
+  one(g.type, ['square', 'none', 'hexVertical', 'hexHorizontal'])
+  one(g.metric, ['chebyshev', 'alternating', 'manhattan', 'euclidean'])
+  return {
+    size: num(g.size, 8, 1024),
+    x: num(g.x, -16384, 16384),
+    y: num(g.y, -16384, 16384),
+    type: g.type,
+    color: color(g.color),
+    opacity: num(g.opacity, 0, 1),
+    unit: text(g.unit, 12),
+    distance: num(g.distance, 0.01, 10000),
+    snap: !!g.snap,
+    metric: g.metric,
+  }
+}
+// The noise seed only changes on request, so other edits never reshape the fog under the players.
+// The GM's proposed seed is accepted then, so the saved fog matches the one they previewed.
+function weather(w: any, previous: Weather | undefined, reseed: boolean): Weather {
+  requireThat(w && typeof w === 'object' && Array.isArray(w.layers) && w.layers.length <= weatherLimit)
+  const kinds = new Set<string>()
+  const layers = w.layers.map((l: any) => {
+    one(l?.kind, [...weatherKinds])
+    requireThat(!kinds.has(l.kind))
+    kinds.add(l.kind)
+    return {
+      kind: l.kind,
+      intensity: num(l.intensity, 0, 1),
+      density: num(l.density, 0.25, 2),
+      size: num(l.size, 0.5, 2),
+      speed: num(l.speed, 0.25, 2),
+      opacity: num(l.opacity, 0, 1),
+      color: color(l.color),
+      detail: num(l.detail, 0, 1),
+      variant: !!l.variant,
+    }
+  })
+  return {
+    on: !!w.on,
+    layers,
+    wind: { angle: num(w.wind?.angle, 0, 360) % 360, speed: num(w.wind?.speed, 0, 1) },
+    tint: { color: color(w.tint?.color), alpha: num(w.tint?.alpha, 0, 0.6) },
+    transition: num(w.transition, 0, 10),
+    hideUnexplored: !!w.hideUnexplored,
+    seed: !reseed && previous?.seed
+      ? previous.seed
+      : Number.isInteger(w.seed) && w.seed > 0 && w.seed < 0x80000000
+        ? w.seed
+        : 1 + Math.floor(Math.random() * 0x7ffffffe),
+  }
+}
+export function asset(input: any, owner: string): Asset {
+  const name = text(input.name)
+  const url = text(input.url, 1024)
+  requireThat(name && /^https?:\/\/[^/?#@\s]+\/(?:[^?#\s]+\/)?api\/v1\/attachment\/[A-Za-z0-9_-]+$/.test(url))
+  return { name, url, owner, id: uid(), folder: text(input.folder || '未分类', 32) }
+}
+// A copy keeps the picture: an upload by URL, a built-in by `source`, as its new id finds no file.
+export function copyOf<T extends Asset>(base: T, owner: string, name: string, folder: string): T {
+  const copy: T = { ...clone(base), id: uid(), owner, name, folder }
+  const source = base.url ? '' : base.source || base.id
+  if (source) copy.source = source
+  else delete copy.source
+  return copy
+}
+export function copyName(list: Asset[], name: string) {
+  const stem = `${name.slice(0, 56)} 副本`
+  let next = stem
+  for (let n = 2; list.some((a) => a.name === next); n++) next = `${stem} ${n}`
+  return next
+}
+export function newBoard(input: any, owner: string, base?: Board): Board {
+  const item = base
+    ? copyOf(base, owner, text(input.name), text(input.folder || '我的地图', 32))
+    : asset(input, owner)
+  requireThat(item.name)
+  return {
+    ...item,
+    width: base?.width ?? num(input.width, 64, 16384),
+    height: base?.height ?? num(input.height, 64, 16384),
+    grid: grid(input.grid ?? base?.grid),
+  }
+}
+export function changePiece(p: Piece, patch: any, gm: boolean, board: Board) {
+  const q = { ...p, version: p.version + 1 }
+  for (const k of ['hidden', 'locked'] as const)
+    if (k in patch) {
+      allow(gm)
+      q[k] = !!patch[k]
+    }
+  if ('sight' in patch) {
+    allow(gm)
+    q.sight = num(patch.sight, 0, 100)
+  }
+  if ('angle' in patch) {
+    allow(gm)
+    q.angle = num(patch.angle, 1, 360)
+  }
+  if ('modifier' in patch) {
+    allow(gm)
+    q.modifier = num(patch.modifier, -999, 999)
+  }
+  if ('x' in patch || 'y' in patch) Object.assign(q, point(patch, board))
+  if ('name' in patch) q.name = text(patch.name) || '棋子'
+  if ('color' in patch) q.color = color(patch.color)
+  if ('label' in patch) q.label = text(patch.label)
+  if ('mark' in patch) q.mark = text(patch.mark, 16)
+  if ('effects' in patch) {
+    const keys = Object.keys(effects)
+    requireThat(Array.isArray(patch.effects) && patch.effects.length <= keys.length)
+    requireThat(patch.effects.every((k: string) => keys.includes(k)))
+    q.effects = keys.filter((k) => patch.effects.includes(k)) as Piece['effects']
+  }
+  if ('layer' in patch) q.layer = num(patch.layer, -999, 999)
+  if ('size' in patch) q.size = num(patch.size, 0.25, 20)
+  if ('rotation' in patch) q.rotation = num(patch.rotation, -360, 360)
+  if ('light' in patch) q.light = num(patch.light, 0, 100)
+  if ('dim' in patch) q.dim = num(patch.dim, 0, 100)
+  if ('lightColor' in patch) q.lightColor = color(patch.lightColor)
+  if ('lit' in patch) q.lit = !!patch.lit
+  if ('bars' in patch) {
+    requireThat(Array.isArray(patch.bars) && patch.bars.length <= 6)
+    q.bars = patch.bars.map((r: any) => ({
+      name: text(r.name, 16),
+      value: num(r.value, -999999, 999999),
+      max: num(r.max, 1, 999999),
+      color: color(r.color),
+      private: gm && !!r.private,
+    }))
+    if (!gm) q.bars.push(...p.bars.filter((r) => r.private))
+    requireThat(q.bars.length <= 6)
+  }
+  return q
+}
+function mark(input: Mark, board: Board, gm: boolean, previous?: Mark): Mark {
+  const kind = one(input.kind, [...drawings, ...walls, ...fogs, 'light'])
+  if (!drawings.includes(kind)) allow(gm)
+  requireThat(Array.isArray(input.points) && input.points.length >= 2 && input.points.length <= 512)
+  const points = input.points.map((p) => point(p, board))
+  const label = kind === 'text' || kind === 'note'
+  if (label) requireThat(typeof input.text === 'string' && input.text.length <= 512 && input.text.trim())
+  const template = ['cone', 'beam', 'ring'].includes(kind) || (input.template && ['circle', 'rect'].includes(kind))
+  return {
+    id: previous?.id || uid(),
+    kind,
+    points,
+    width: num(input.width, 1, 512),
+    color: color(input.color),
+    opacity: num(input.opacity ?? 1, 0.05, 1),
+    blend: !!input.blend,
+    // Area templates may carry a short caption such as a spell name.
+    text: label ? input.text : template ? text(input.text ?? '', 32) : '',
+    ...(label && input.fontSize != null ? { fontSize: num(input.fontSize, 6, 512) } : {}),
+    ...(drawings.includes(kind) && input.rotation != null ? { rotation: num(input.rotation, -360, 360) } : {}),
+    ...(template ? { template: true } : {}),
+    dash: one(input.dash || 'solid', ['solid', 'dashed', 'dotted']),
+    fill: !!input.fill,
+    open: !!input.open,
+    version: (previous?.version || 0) + 1,
+  }
+}
+export function manageBattle(scene: Scene, input: any) {
+  const b = scene.battle
+  const token = (id: string) => {
+    const p = scene.pieces.find((p) => p.id === id)
+    requireThat(p)
+    return p
+  }
+  const order = () => b.ids.sort((a, c) => token(c).score - token(a).score)
+  const bump = (id: string) => {
+    const t = token(id)
+    t.version++
+    return t
+  }
+  switch (input.action) {
+    case 'join':
+      requireThat(Array.isArray(input.ids) && input.ids.length > 0)
+      for (const id of input.ids) {
+        token(id)
+        if (!b.ids.includes(id)) b.ids.push(id)
+      }
+      break
+    case 'remove': {
+      const i = b.ids.indexOf(input.id)
+      requireThat(i >= 0)
+      b.ids.splice(i, 1)
+      if (input.id === b.current) b.current = b.ids[i] || b.ids[0] || ''
+      break
+    }
+    case 'sort':
+      requireThat(
+        Array.isArray(input.ids) &&
+          input.ids.length === b.ids.length &&
+          b.ids.every((id) => input.ids.includes(id)),
+      )
+      b.ids = input.ids
+      break
+    case 'set':
+      requireThat(b.ids.includes(input.id))
+      bump(input.id).score = num(input.score, -9999, 9999)
+      order()
+      break
+    case 'roll': {
+      const m = /^(\d{1,2})d(\d{1,4})([+-]\d{1,3})?$/i.exec(text(input.dice, 16))
+      requireThat(m && +m[1] > 0 && +m[1] <= 20 && +m[2] > 0, 'INVALID_PARAMS', '骰式示例：1d20 或 2d6+3')
+      b.dice = m[0]
+      for (const id of b.ids) {
+        const t = bump(id)
+        t.score = t.modifier + Number(m[3] || 0)
+        for (let i = 0; i < +m[1]; i++) t.score += 1 + Math.floor(Math.random() * Number(m[2]))
+      }
+      order()
+      b.current = b.ids[0]
+      b.round = 1
+      break
+    }
+    case 'next':
+    case 'prev': {
+      requireThat(b.ids.length)
+      const idx = b.ids.indexOf(b.current) + (input.action === 'next' ? 1 : -1)
+      if (idx < 0 && b.round === 1) break
+      if (idx < 0) b.round--
+      if (idx === b.ids.length) b.round++
+      b.current = b.ids[(idx + b.ids.length) % b.ids.length]
+      break
+    }
+    case 'end':
+      scene.battle = battle()
+      return
+    default:
+      requireThat(false)
+  }
+  if (!b.ids.length) scene.battle = battle()
+  else if (!b.ids.includes(b.current)) b.current = b.ids[0]
+}
+
+export function edit(
+  scene: Scene,
+  board: Board,
+  catalog: Catalog,
+  gm: boolean,
+  input: any,
+  busy: (id: string) => boolean,
+) {
+  const { op } = input
+  const view = sight(scene, board)
+  const editable = (id: string) => {
+    const p = scene.pieces.find((t) => t.id === id)
+    allow(p && (gm || (!p.locked && view.ids.has(id))))
+    fresh(!busy(id))
+    return p!
+  }
+  if (op === 'spawn') {
+    // Several pieces placed together form one undo step.
+    const many = Array.isArray(input.items)
+    const items: any[] = many ? input.items : [input]
+    requireThat(items.length > 0 && items.length <= 24)
+    const ids = items.map((item) => {
+      const a = catalog.assets.find((a) => a.id === item?.asset)
+      requireThat(a)
+      const pos = point(item, board)
+      allow(gm || view.visible(pos))
+      const t = piece(uid(), a, pos)
+      let n = 1
+      while (scene.pieces.some((p) => !p.hidden && p.name === t.name)) t.name = `${a.name.slice(0, 58)} ${++n}`
+      scene.pieces.push(t)
+      return t.id
+    })
+    return many ? ids : ids[0]
+  }
+  if (op === 'batch') {
+    requireThat(Array.isArray(input.items) && input.items.length && input.items.length <= 150)
+    for (const item of input.items) {
+      const p = editable(item.id)
+      fresh(p.version === item.version)
+      if (input.remove) {
+        if (scene.battle.ids.includes(p.id)) {
+          allow(gm)
+          manageBattle(scene, { action: 'remove', id: p.id })
+        }
+        scene.pieces.splice(scene.pieces.indexOf(p), 1)
+      } else if (input.copy) {
+        const copy = {
+          ...clone(p),
+          id: uid(),
+          name: p.name.slice(0, 58) + ' 副本',
+          x: clamp(p.x + scene.grid.size, 0, board.width),
+          version: 1,
+        }
+        if (!gm) {
+          copy.sight = 0
+          copy.modifier = 0
+          copy.score = 0
+          copy.bars = copy.bars.filter((b) => !b.private)
+          allow(view.visible(copy))
+        }
+        scene.pieces.push(copy)
+      } else {
+        const next = changePiece(p, item.patch, gm, board)
+        allow(gm || view.visible(next) || p.sight > 0)
+        Object.assign(p, next)
+      }
+    }
+    return
+  }
+  if (op === 'draw') {
+    const i = scene.marks.findIndex((m) => m.id === input.id)
+    const prev = scene.marks[i]
+    if (input.id) {
+      allow(prev && (gm || (!privileged(prev) && visibleMark(prev, view.visible))))
+      fresh(prev.version === input.version)
+    }
+    if (input.remove) {
+      requireThat(prev)
+      scene.marks.splice(i, 1)
+      return
+    }
+    const m = mark(input.mark, board, gm, prev)
+    allow(gm || visibleMark(m, view.visible))
+    if (prev) scene.marks[i] = m
+    else scene.marks.push(m)
+    return m.id
+  }
+  allow(gm)
+  if (op === 'battle') manageBattle(scene, input)
+  else if (op === 'grid') scene.grid = grid(input.grid)
+  else if (op === 'lighting') {
+    scene.dynamic = !!input.dynamic
+    scene.dark = !!input.dark
+  } else if (op === 'weather') scene.weather = weather(input.weather, scene.weather, !!input.reseed)
+  else if (op === 'reset') scene.memory = ''
+  else if (op === 'timer') scene.timer = input.ms === 0 ? 0 : Date.now() + num(input.ms, 1000, 86400000)
+  else if (op === 'clearFog') scene.marks = scene.marks.filter((m) => !fogs.includes(m.kind))
+  else requireThat(false)
+}
