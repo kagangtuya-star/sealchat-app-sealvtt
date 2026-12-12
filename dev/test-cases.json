@@ -6,7 +6,36 @@
       "action": "backend.call",
       "method": "vtt",
       "params": { "op": "read" },
-      "capture": { "board": "board.id" }
+      "capture": { "board": "board.id" },
+      "expectSubset": { "board": { "id": "Grass" } }
+    },
+    {
+      "name": "GM opens the demo ruin",
+      "client": "alice",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "switch", "id": "Ruin" },
+      "expectEquals": { "id": "Ruin" }
+    },
+    {
+      "name": "player cannot copy shared maps",
+      "client": "bob",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "library", "library": "maps", "action": "copy", "ids": ["Grass"] },
+      "expectErrorCode": "PERMISSION_DENIED"
+    },
+    {
+      "name": "built-in pieces are skipped on delete",
+      "client": "bob",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "library", "library": "assets", "action": "delete", "ids": ["Wizard", "Gone"] },
+      "expectEquals": {
+        "done": [],
+        "created": [],
+        "skipped": [{ "id": "Gone", "code": "NOT_FOUND" }, { "id": "Wizard", "code": "BUILTIN" }]
+      }
     },
     {
       "name": "no raw scene access",
@@ -159,7 +188,7 @@
       "action": "backend.call",
       "method": "vtt",
       "params": { "op": "read" },
-      "expectSubset": { "board": { "id": "Ruin" }, "gm": false, "canEdit": false }
+      "expectSubset": { "board": { "id": "Grass" }, "gm": false, "canEdit": false }
     },
     {
       "name": "spectator cannot claim a token",

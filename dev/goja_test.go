@@ -61,6 +61,7 @@ func TestChannelAppVTTZip(t *testing.T) {
 			t.Fatalf("%s/%s: gm=%v library=%v edit=%v", tc.actor, tc.channel, view["gm"], view["libraryManager"], view["canEdit"])
 		}
 	}
+	call("O", "C1", `{"op":"switch","id":"Ruin"}`, "")
 	call("M1", "C1", `{"op":"template","id":"Ruin"}`, channelapp.CodePermissionDenied)
 	view := call("O", "C1", `{"op":"read"}`, "")
 	frames, _ := json.Marshal([]any{map[string]any{"topic": "vtt", "payload": map[string]any{
@@ -71,14 +72,14 @@ func TestChannelAppVTTZip(t *testing.T) {
 	if _, err := InvokeChannelApp(t.Context(), req); err != nil || !notifier.has("event:"+instance.ID+":C1:sc.rt.vtt") {
 		t.Fatalf("missing realtime focus: %v", err)
 	}
-	call("M1", "C2", `{"op":"switch","id":"Grass","gm":true}`, channelapp.CodePermissionDenied)
+	call("M1", "C2", `{"op":"switch","id":"Stone","gm":true}`, channelapp.CodePermissionDenied)
 	call("M1", "C1", `{"op":"battle","board":"Ruin","action":"join","ids":["p0","p3"]}`, "")
 	call("M1", "C1", `{"op":"battle","board":"Ruin","action":"next"}`, "")
 	if !notifier.has("event:" + instance.ID + ":C1:vtt.changed") {
 		t.Fatal("missing channel notification")
 	}
-	call("M1", "C1", `{"op":"switch","id":"Grass"}`, "")
-	for channel, want := range map[string]string{"C1": "Grass", "C2": "Ruin"} {
+	call("M1", "C1", `{"op":"switch","id":"Stone"}`, "")
+	for channel, want := range map[string]string{"C1": "Stone", "C2": "Grass"} {
 		view := call("M1", channel, `{"op":"read"}`, "")
 		if view["board"].(map[string]any)["id"] != want {
 			t.Fatalf("wrong map in %s", channel)

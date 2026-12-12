@@ -36,6 +36,7 @@ try {
     })
     c.realtime.on('vtt', () => { if (i !== 0) leaks++ }, { audience: 'managers' })
   })
+  await call(alice, 'switch', { id: 'Ruin' })
   const enemy = (await call(alice, 'read')).scene.pieces.find(t => t.id === 'p4')
   await call(alice, 'batch', { items: [{ id: 'p4', version: enemy.version, patch: { hidden: true } }] })
   const hidden = await call(alice, 'read')
