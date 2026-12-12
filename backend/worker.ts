@@ -175,8 +175,8 @@ async function manage(
     catalog.folders[library as 'maps' | 'assets'] = folders.map((f) => (f === from ? to : f))
   } else if (input.op === 'deleteFolder') {
     const name = label(input.name, 32)
-    requireThat(folders.includes(name), 'NOT_FOUND', '文件夹不存在')
     requireThat(!list.some((a) => a.folder === name), 'NOT_EMPTY', '文件夹不为空')
+    requireThat(folders.includes(name), 'NOT_FOUND', '文件夹不存在')
     catalog.folders[library as 'maps' | 'assets'] = folders.filter((f) => f !== name)
   } else {
     const ids = input.ids
