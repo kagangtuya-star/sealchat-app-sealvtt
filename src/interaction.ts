@@ -1,0 +1,1003 @@
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type Ref } from 'vue'
+import type { connection } from './connection'
+import { effectiveMarks, hitDrawing, pieceLayout, render, snap, type Overlay } from './render'
+import { corners, markHandle, transformMark } from './markGeometry'
+import {
+  clamp, defaultWeather, distance, hits, isText, privileged, fogs, walls, type Mark, type Piece, type Point,
+} from './model'
+import shortcuts from './legacy/shortcuts'
+
+export const tools = [
+  ['select', 'mouse-pointer-2', '选择 · S'],
+  ['pan', 'hand', '平移 · W'],
+  ['brush', 'pencil', '绘制 · D'],
+  ['measure', 'ruler', '测距 · M'],
+  ['cone', 'shapes', '范围模板 · A'],
+  ['ping', 'map-pin', '指示 · Q'],
+  ['fog', 'cloud-fog', '迷雾 · F'],
+  ['wall', 'wall-brick', '墙体与门窗'],
+  ['light', 'sun', '光照'],
+  ['weather', 'cloud-rain', '天气'],
+  ['grid', 'grid-3x3', '网格'],
+]
+export const choices: Record<string, string[][]> = {
+  brush: [
+    ['brush', '画笔'],
+    ['paint', '涂抹'],
+    ['line', '直线'],
+    ['arrow', '箭头'],
+    ['rect', '矩形'],
+    ['circle', '圆形'],
+    ['triangle', '三角'],
+    ['polygon', '多边形'],
+    ['text', '文字'],
+    ['note', '便签'],
+    ['erase', '橡皮'],
+    ['moveMark', '选择与移动'],
+  ],
+  cone: [
+    ['cone', '锥形'],
+    ['circle', '圆形'],
+    ['ring', '环形'],
+    ['rect', '矩形'],
+    ['beam', '直线'],
+    ['moveMark', '选择与移动'],
+  ],
+  fog: [
+    ['fog', '区域'],
+    ['fogBrush', '画笔'],
+    ['fogPoly', '多边形'],
+    ['reveal', '揭开'],
+    ['revealBrush', '擦除'],
+    ['revealPoly', '裁切'],
+    ['toggle', '切换'],
+  ],
+  wall: [
+    ['wall', '墙体'],
+    ['door', '门'],
+    ['window', '窗'],
+    ['toggle', '开关'],
+    ['erase', '移除'],
+  ],
+  light: [
+    ['light', '光源'],
+    ['toggle', '开关'],
+    ['erase', '移除'],
+  ],
+  ping: [
+    ['ping', '标记'],
+    ['laser', '激光笔'],
+    ['sketch', '临时轨迹'],
+  ],
+  grid: [
+    ['grid', '拖动对齐'],
+    ['calibrate', '选参考格'],
+  ],
+}
+export const toolIcons: Record<string, string> = {
+  brush: 'pencil', paint: 'paintbrush', line: 'slash', arrow: 'arrow-up-right', rect: 'square',
+  circle: 'circle', triangle: 'triangle', polygon: 'octagon', text: 'type', note: 'sticky-note',
+  erase: 'eraser', moveMark: 'mouse-pointer-2', cone: 'cone', ring: 'circle-dot', beam: 'rectangle-horizontal',
+  fog: 'cloud-fog', fogBrush: 'paintbrush', fogPoly: 'lasso', reveal: 'square-dashed', revealBrush: 'eraser',
+  revealPoly: 'lasso-select', toggle: 'toggle-left', wall: 'wall-brick', door: 'door-open',
+  window: 'square-split-vertical', light: 'sun', ping: 'map-pin', laser: 'target', sketch: 'pen-tool',
+  grid: 'move', calibrate: 'scan-eye',
+}
+const copy = <T>(t: T): T => JSON.parse(JSON.stringify(t))
+type TokenHit = { t: Piece; bar?: number; field?: 'label' | 'mark' }
+// `form` swaps the token HUD for the batch form, which keeps the versions it opened with.
+export type QuickMenu = Point & Omit<TokenHit, 't'> & { tokens: Piece[]; form?: boolean }
+export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTMLCanvasElement | undefined>) {
+  const { state, update, live, call, tell } = api
+  const gm = computed(() => !!state.value?.gm && !state.value.preview)
+  const cam = reactive({ x: 0, y: 0, z: 1 })
+  const over = reactive<Overlay>({
+    selected: [],
+    pending: [],
+    drag: {},
+    measure: [],
+    live: { moving: [], signals: [] },
+    hover: '',
+    cursors: true,
+  })
+  const tool = ref('select'),
+    mode = ref('select'),
+    panel = ref(''),
+    menu = ref<QuickMenu>(),
+    draft = ref<Piece>()
+  const ink = reactive({
+    color: '#f8c763',
+    width: 4,
+    fill: false,
+    templateFill: true,
+    // Caption for the next area template; the field edits the selected template instead.
+    caption: '',
+    dash: 'solid',
+    fontSize: 24,
+    brush: 75,
+    opacity: 1,
+    blend: false,
+  })
+  const selected = computed(() => state.value?.scene.pieces.filter((t) => over.selected.includes(t.id)) || [])
+  const marks = computed(() => effectiveMarks(state.value?.scene.marks || [], over))
+  const selectedMark = computed(() => over.editing || (over.selectedMark?.startsWith('~')
+    ? undefined : marks.value.find(m => m.id === over.selectedMark)))
+  watch(() => mode.value === 'select' && !!state.value?.canEdit && !state.value.preview &&
+    selected.value.length === 1 && (gm.value || !selected.value[0].locked), v => over.handles = v)
+  watch(() => menu.value && !menu.value.form && menu.value.tokens.length === 1 ? menu.value.tokens[0].id : undefined,
+    id => over.hud = id)
+  const grid = computed(() => over.grid || state.value!.scene.grid)
+  const center = () => ({ x: (canvas.value?.clientWidth || 0) / 2, y: (canvas.value?.clientHeight || 0) / 2 })
+  const world = (p: Point) => ({ x: (p.x - cam.x) / cam.z, y: (p.y - cam.y) / cam.z })
+  const bounded = (p: Point) => ({
+    x: clamp(p.x, 0, state.value!.board.width),
+    y: clamp(p.y, 0, state.value!.board.height),
+  })
+  const position = (e: PointerEvent) => bounded(world({ x: e.clientX, y: e.clientY }))
+  let frame = 0,
+    animation = 0,
+    lastFocus = '',
+    lastSignal = 0,
+    lastDrag = 0,
+    long = 0,
+    localTimer = 0
+  function redraw() {
+    if (!frame)
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        if (canvas.value && state.value) render(canvas.value, state.value, cam, over, redraw)
+      })
+  }
+  function fit() {
+    if (!state.value || !canvas.value) return
+    const { width, height } = state.value.board,
+      p = center()
+    cam.z = Math.min((p.x * 2) / width, (p.y * 2) / height)
+    cam.x = p.x - (width * cam.z) / 2
+    cam.y = p.y - (height * cam.z) / 2
+  }
+  function zoom(factor: number, p = center()) {
+    const a = world(p)
+    cam.z = clamp(cam.z * factor, 0.01, 10)
+    cam.x = p.x - a.x * cam.z
+    cam.y = p.y - a.y * cam.z
+  }
+  function focus(p: Point, z = cam.z) {
+    cancelAnimationFrame(animation)
+    const from = { ...cam },
+      t = performance.now(),
+      mid = center()
+    function animate(now: number) {
+      const a = 1 - Math.pow(1 - clamp((now - t) / 220, 0, 1), 3)
+      cam.x = from.x + (mid.x - p.x * z - from.x) * a
+      cam.y = from.y + (mid.y - p.y * z - from.y) * a
+      cam.z = from.z + (z - from.z) * a
+      if (a < 1) animation = requestAnimationFrame(animate)
+    }
+    animation = requestAnimationFrame(animate)
+  }
+  function locate(id: string) {
+    const p = state.value?.scene.pieces.find((t) => t.id === id)
+    if (p) {
+      over.selectedMark = undefined
+      menu.value = undefined
+      over.selected = [p.id]
+      focus(p)
+    }
+  }
+  function signal(kind: string, p: Point, points?: Point[], echo = true) {
+    if (!state.value?.canEdit || state.value.preview) return
+    const now = performance.now()
+    if (!['ping', 'focus'].includes(kind) && now - lastSignal < 32) return
+    lastSignal = now
+    api.send({ op: 'signal', kind, ...bounded(p), points: points?.slice(-100), zoom: cam.z })
+    if (echo && kind !== 'cursor' && kind !== 'focus') {
+      over.local = { ...p, kind, points, user: state.value.uid } as Point
+      clearTimeout(localTimer)
+      localTimer = window.setTimeout(() => (over.local = undefined), 950)
+    }
+  }
+  function patch(t: Piece, values: Partial<Piece>) {
+    return update({ op: 'batch', items: [{ id: t.id, version: t.version, patch: values }] })
+  }
+  function openForm() {
+    if (menu.value) menu.value = { ...menu.value, form: true, tokens: selected.value }
+  }
+  function batch(action: string, pieces = selected.value) {
+    menu.value = undefined
+    return update({ op: 'batch', items: pieces.map(({ id, version }) => ({ id, version })), [action]: true })
+  }
+  async function spawn(asset: string | string[], p = world(center())) {
+    const assets = Array.isArray(asset) ? asset.slice(0, 24) : [asset]
+    // Several pieces are laid out one cell apart in a near-square block around the point.
+    const step = grid.value.type === 'none' ? 64 : grid.value.size
+    const cols = Math.ceil(Math.sqrt(assets.length)),
+      rows = Math.ceil(assets.length / cols)
+    const items = assets.map((id, i) => ({
+      asset: id,
+      ...bounded(snap({
+        x: p.x + ((i % cols) - (cols - 1) / 2) * step,
+        y: p.y + (Math.floor(i / cols) - (rows - 1) / 2) * step,
+      }, grid.value)),
+    }))
+    const r = await update(Array.isArray(asset) ? { op: 'spawn', items } : { op: 'spawn', ...items[0] })
+    if (r) {
+      over.selected = Array.isArray(r.id) ? r.id : [r.id]
+      choose('select')
+    }
+  }
+  function inspect(t = selected.value[0]) {
+    menu.value = undefined
+    if (t) {
+      draft.value = copy(t)
+      panel.value = 'piece'
+    }
+  }
+  async function apply() {
+    const t = draft.value!
+    const {
+      name,
+      label,
+      color,
+      size,
+      rotation,
+      layer,
+      mark,
+      bars,
+      light,
+      sight,
+      modifier,
+      hidden,
+      locked,
+      dim,
+      lit,
+      lightColor,
+      angle,
+    } = t
+    const res = await patch(t, {
+      name,
+      label,
+      color,
+      size,
+      rotation,
+      layer,
+      mark,
+      bars,
+      light,
+      dim,
+      lit,
+      lightColor,
+      ...(gm.value ? { sight, angle, modifier, hidden, locked } : {}),
+    })
+    if (res) panel.value = ''
+  }
+  let gesture: any,
+    space = false,
+    clipboard: string[] = [],
+    pinch = 0,
+    poly: Point[] = [],
+    trail: Point[] = []
+  const pointers = new Map<number, Point>()
+  function cancel() {
+    clearTimeout(long)
+    if (gesture?.items) release(gesture)
+    gesture = null
+    over.drag = {}
+    over.box = undefined
+    over.draft = undefined
+    over.style = undefined
+    over.measure = []
+    poly = []
+    menu.value = undefined
+  }
+  // The weather draft is compared with what it started from; leaving with changes needs a second try.
+  let weatherBase = '',
+    discard = false,
+    discardTimer = 0
+  const weatherDirty = () => !!over.weather && JSON.stringify(over.weather) !== weatherBase
+  function resetWeather() {
+    over.weather = copy(state.value!.scene.weather || defaultWeather())
+    weatherBase = JSON.stringify(over.weather)
+  }
+  async function saveWeather(reseed = false) {
+    if (!over.weather) return
+    const result = await update({ op: 'weather', weather: over.weather, reseed })
+    if (result && tool.value === 'weather') {
+      resetWeather()
+      tell('已应用天气')
+    }
+    return result
+  }
+  function choose(name: string, sub = name) {
+    if (tool.value === 'weather' && name !== 'weather' && weatherDirty() && !discard) {
+      discard = true
+      clearTimeout(discardTimer)
+      discardTimer = window.setTimeout(() => (discard = false), 4000)
+      tell('天气修改尚未应用，再操作一次将放弃修改')
+      return
+    }
+    discard = false
+    finishCaption()
+    finishText()
+    cancel()
+    over.selectedMark = undefined
+    if (name !== 'select') over.selected = []
+    if (tool.value !== name) {
+      over.grid = name === 'grid' ? copy(state.value!.scene.grid) : undefined
+      if (name === 'weather') resetWeather()
+      else over.weather = undefined
+    }
+    tool.value = name
+    mode.value = sub
+    panel.value = ''
+  }
+  function tokenHit(p: Point): TokenHit | undefined {
+    for (const t of [...state.value!.scene.pieces].reverse().sort((a, b) => b.layer - a.layer)) {
+      const dx = (p.x - t.x) * cam.z, dy = (p.y - t.y) * cam.z
+      const { radius, barTop, barWidth, row, markY } = pieceLayout(t, grid.value, cam.z)
+      if (Math.hypot(dx, dy) <= radius + 2) return { t }
+      const bar = Math.floor((dy - barTop) / row)
+      if (Math.abs(dx) <= barWidth / 2 && bar >= 0 && bar < t.bars.length) return { t, bar }
+      const labelY = barTop + row * t.bars.length + 12
+      if (Math.abs(dx) <= Math.max(32, radius)) {
+        if (t.label && Math.abs(dy - labelY) < 11) return { t, field: 'label' }
+        if (t.mark && Math.abs(dy - markY) < 11) return { t, field: 'mark' }
+      }
+    }
+  }
+  function handleAt(p: Point) {
+    if (!over.handles) return
+    const t = selected.value[0]
+    if (!t) return
+    const { corner } = pieceLayout(t, grid.value, cam.z)
+    return corners.find(a => Math.abs((p.x - t.x) * cam.z - a.x * corner) <= 8 &&
+      Math.abs((p.y - t.y) * cam.z - a.y * corner) <= 8)
+  }
+  function drawingAt(p: Point, labelsOnly = false) {
+    return [...marks.value].reverse().find(m => m.id && !m.id.startsWith('~') &&
+      (labelsOnly ? isText(m) : !privileged(m)) && hitDrawing(m, p, cam.z))
+  }
+  let serial = 0
+  const writes = new Map<string, Promise<boolean>>()
+  function commitMark(mark: Mark, select = false) {
+    // Keep the latest local pose through the authoritative read. Only writes to the same mark wait.
+    const id = mark.id || `~${++serial}`
+    const pending = over.pending
+    const next = { ...mark, id, version: mark.version + 1 }
+    pending.push(next)
+    if (select) over.selectedMark = id
+    const previous = writes.get(id)
+    async function save() {
+      try {
+        if (previous && !await previous) return false
+        if (over.pending !== pending) return false
+        const result = await call({ op: 'draw', mark, id: mark.id || undefined, version: mark.version })
+        if (over.pending !== pending) return false
+        const index = pending.indexOf(next)
+        if (index >= 0) pending[index].id = result.id
+        if (over.selectedMark === id) over.selectedMark = result.id
+        await api.refresh()
+        return true
+      } catch (err) {
+        if (over.selectedMark === id && !mark.id) over.selectedMark = undefined
+        tell(err)
+        await api.refresh()
+        return false
+      } finally {
+        const index = pending.indexOf(next)
+        if (index >= 0) pending.splice(index, 1)
+      }
+    }
+    const task = save()
+    writes.set(id, task)
+    void task.then(() => {
+      if (writes.get(id) === task) writes.delete(id)
+    })
+  }
+  function finishText(cancelled = false) {
+    const m = over.editing
+    if (!m) return
+    over.editing = undefined
+    if (cancelled || !m.text.trim()) return
+    if (!m.id || JSON.stringify(m) !== JSON.stringify(selectedMark.value)) commitMark(m, true)
+  }
+  // A template caption being typed. Saved before any canvas press can deselect its template.
+  let caption: { mark: Mark; text: string } | undefined
+  function editCaption(text: string) {
+    const m = selectedMark.value
+    if (m?.template) caption = { mark: caption?.mark.id === m.id ? caption.mark : m, text }
+    else ink.caption = text
+  }
+  function finishCaption() {
+    const c = caption
+    caption = undefined
+    const text = c?.text.trim().slice(0, 32)
+    if (c && text !== c.mark.text) commitMark({ ...c.mark, text: text! })
+  }
+  function changeStyle(patch: Partial<Mark>, preview = false) {
+    if (over.editing) Object.assign(over.editing, patch)
+    else if (selectedMark.value) {
+      const m = { ...selectedMark.value, ...patch }
+      over.style = preview ? m : undefined
+      if (!preview) commitMark(m)
+    } else if (tool.value === 'cone' && patch.fill !== undefined) ink.templateFill = patch.fill
+    else Object.assign(ink, patch)
+  }
+  async function deleteMark() {
+    const m = selectedMark.value
+    if (!m) return
+    over.editing = over.style = over.selectedMark = undefined
+    if (!m.id || m.id.startsWith('~')) return
+    const saving = writes.get(m.id)
+    if (saving && !await saving) return
+    await update({ op: 'draw', id: m.id, version: m.version, remove: true })
+  }
+  function quick(client: Point, hit: TokenHit, single = false) {
+    if (single || !over.selected.includes(hit.t.id)) over.selected = [hit.t.id]
+    over.selectedMark = undefined
+    panel.value = ''
+    menu.value = { ...client, bar: hit.bar, field: hit.field, tokens: selected.value }
+  }
+  function dbl(e: MouseEvent) {
+    if (!state.value?.canEdit || state.value.preview) return
+    if (poly.length) return finish()
+    if (mode.value === 'select') {
+      const client = { x: e.clientX, y: e.clientY }
+      const hit = tokenHit(world(client))
+      if (hit) return quick(client, hit, true)
+    }
+  }
+  function context(e: PointerEvent | MouseEvent) {
+    if (!state.value?.canEdit || state.value.preview) return
+    if (mode.value === 'measure') {
+      over.measure = []
+      return
+    }
+    if (poly.length) {
+      finish()
+      return
+    }
+    const client = { x: e.clientX, y: e.clientY }
+    const hit = tokenHit(world(client))
+    if (hit) quick(client, hit)
+  }
+  function makeMark(p: Point): Mark {
+    const kind = mode.value
+    return {
+      id: '',
+      kind,
+      points: [p, p],
+      color: ink.color,
+      width: kind.endsWith('Brush') ? ink.brush : ink.width,
+      opacity: ink.opacity,
+      blend: ink.blend,
+      fill: tool.value === 'cone' ? ink.templateFill : ink.fill,
+      dash: ink.dash,
+      text: tool.value === 'cone' ? ink.caption.trim().slice(0, 32) : '',
+      ...(kind === 'text' || kind === 'note' ? { fontSize: ink.fontSize } : {}),
+      template: tool.value === 'cone',
+      open: false,
+      version: 0,
+    }
+  }
+  function finish() {
+    if (poly.length > 2 && over.draft) commitMark({ ...over.draft, points: poly })
+    poly = []
+    over.draft = undefined
+  }
+  function release(g: any) {
+    api.cancelDrag()
+    void g.lock.then((ok: boolean) => ok && call({ op: 'release', items: g.items, gesture: g.id }).catch(() => {}))
+  }
+  function down(e: PointerEvent) {
+    if (!state.value) return
+    const editing = !!over.editing
+    finishCaption()
+    finishText()
+    cancelAnimationFrame(animation)
+    const client = { x: e.clientX, y: e.clientY }
+    pointers.set(e.pointerId, client)
+    canvas.value!.setPointerCapture(e.pointerId)
+    if (pointers.size > 1) {
+      cancel()
+      pinch = distance(...(Array.from(pointers.values()).slice(0, 2) as [Point, Point]))
+      return
+    }
+    const p = position(e)
+    const start = { p, client, cam: { ...cam }, kind: mode.value }
+    if (e.button === 2) {
+      menu.value = undefined
+      gesture = { ...start, kind: 'pan', right: true }
+      return
+    }
+    // The HUD stays open while its token is resized from a corner.
+    const resizing = menu.value && !menu.value.form && mode.value === 'select' && handleAt(world(client))
+    if ((menu.value || panel.value) && !resizing) {
+      panel.value = ''
+      menu.value = undefined
+      return
+    }
+    if (space || e.button === 1 || mode.value === 'pan' || state.value.preview || !state.value.canEdit) {
+      gesture = { ...start, kind: 'pan' }
+      return
+    }
+    const active = selectedMark.value
+    const point = world(client)
+    const handle = active ? markHandle(active, point, cam.z) : -1
+    function pick(m: Mark, handle = -1) {
+      over.selected = []
+      over.selectedMark = m.id
+      gesture = { ...start, p: point, kind: 'moveMark', mark: m, handle }
+      over.draft = copy(m)
+    }
+    if (active && handle >= 0) return pick(active, handle)
+    if (editing) return
+    if (tool.value === 'brush' && !poly.length && !['erase', 'moveMark'].includes(mode.value)) {
+      const hit = drawingAt(point, true)
+      if (hit) return pick(hit)
+      over.selectedMark = undefined
+    }
+    if (tool.value === 'cone' && mode.value !== 'moveMark') over.selectedMark = undefined
+    if (mode.value === 'select') {
+      const corner = handleAt(world(client))
+      const hit = tokenHit(world(client))
+      const t = corner ? selected.value[0] : hit?.t
+      over.selectedMark = undefined
+      if (t) {
+        if (e.shiftKey || e.metaKey || e.ctrlKey) {
+          over.selected = over.selected.includes(t.id)
+            ? over.selected.filter((id) => id !== t.id)
+            : [...over.selected, t.id]
+          return
+        }
+        if (!over.selected.includes(t.id)) over.selected = [t.id]
+        if (!corner && hit?.bar !== undefined && e.pointerType !== 'touch') {
+          gesture = { ...start, kind: 'bar', hit }
+          return
+        }
+        if (e.pointerType === 'touch')
+          long = window.setTimeout(() => {
+            cancel()
+            context(e)
+          }, 480)
+        if (!gm.value && selected.value.some((t) => t.locked)) return
+        const items = selected.value.map(({ id, x, y, version }) => ({ id, x, y, version }))
+        const g = (gesture = { ...start, items, corner, size: t.size, kind: 'token', id: `${Date.now()}:${e.pointerId}`, lock: Promise.resolve(false) } as any)
+        g.lock = call({ op: 'lock', items, gesture: g.id })
+          .then(() => true)
+          .catch((err) => {
+            if (gesture === g) {
+              gesture = null
+              over.drag = {}
+            }
+            tell(err)
+            return false
+          })
+      } else {
+        over.selected = []
+        const m = drawingAt(world(client))
+        if (m) return pick(m)
+        gesture = { ...start, kind: e.pointerType === 'touch' ? 'pan' : 'box' }
+      }
+      return
+    }
+    if (mode.value === 'measure') {
+      if (!e.shiftKey && over.measure.length > 1) over.measure = []
+      over.measure.push(p)
+      over.measure.push(p)
+      gesture = start
+      return
+    }
+    if (tool.value === 'ping') {
+      trail = [p]
+      signal(mode.value, p)
+      gesture = start
+      return
+    }
+    if (tool.value === 'grid') {
+      gesture = { ...start, grid: copy(grid.value) }
+      return
+    }
+    if (['erase', 'toggle', 'moveMark'].includes(mode.value)) {
+      over.selected = []
+      over.selectedMark = undefined
+      const m = tool.value === 'brush' || tool.value === 'cone' ? drawingAt(p) : [...state.value.scene.marks]
+        .reverse()
+        .find(
+          (m) =>
+            (tool.value === 'wall'
+              ? walls.includes(m.kind)
+              : tool.value === 'fog'
+                ? fogs.includes(m.kind)
+                : tool.value === 'light'
+                  ? m.kind === 'light'
+                  : !privileged(m)) && hits(m, p, 9 / cam.z),
+        )
+      if (!m) return
+      if (mode.value === 'moveMark') return pick(m)
+      void update({
+        op: 'draw',
+        id: m.id,
+        version: m.version,
+        remove: mode.value === 'erase',
+        mark: { ...m, open: !m.open },
+      })
+      return
+    }
+    if (['text', 'note'].includes(mode.value)) {
+      gesture = { ...start, kind: 'addText', mark: makeMark(p) }
+      return
+    }
+    if (['polygon', 'fogPoly', 'revealPoly'].includes(mode.value)) {
+      if (poly.length > 2 && distance(poly[0], p) < 10 / cam.z) {
+        finish()
+        return
+      }
+      poly.push(p)
+      over.draft = { ...makeMark(p), points: [...poly, p] }
+      return
+    }
+    gesture = start
+    over.draft = makeMark(p)
+  }
+  function move(e: PointerEvent) {
+    if (!state.value) return
+    const client = { x: e.clientX, y: e.clientY }
+    if (pointers.has(e.pointerId)) pointers.set(e.pointerId, client)
+    if (pointers.size > 1) {
+      const [a, b] = pointers.values(),
+        d = distance(a, b)
+      if (pinch > 0) zoom(d / pinch, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
+      pinch = d
+      return
+    }
+    const g = gesture,
+      p = position(e)
+    if (!g) {
+      const handle = handleAt(world(client))
+      const m = selectedMark.value
+      const index = m ? markHandle(m, world(client), cam.z) : -1
+      const corner = handle || corners[index]
+      canvas.value!.style.cursor = index === 4 ? 'grab' : corner ? (corner.x === corner.y ? 'nwse-resize' : 'nesw-resize') : ''
+      over.hover = tokenHit(world(client))?.t.id || ''
+      if (poly.length && over.draft) over.draft.points = [...poly, p]
+      if (over.cursors && (!gm.value || !state.value.mask)) signal('cursor', p)
+      return
+    }
+    if (distance(client, g.client) > 4) {
+      clearTimeout(long)
+      g.moved = true
+    }
+    const dx = p.x - g.p.x,
+      dy = p.y - g.p.y
+    if (g.kind === 'moveMark' && over.draft) {
+      if (g.moved) over.draft = transformMark(g.mark, g.p, world(client), g.handle, state.value.board, e.shiftKey)
+      return
+    }
+    if (g.kind === 'pan') {
+      if (g.right && !g.moved) return
+      cam.x = g.cam.x + client.x - g.client.x
+      cam.y = g.cam.y + client.y - g.client.y
+      return
+    }
+    if (g.kind === 'box' || g.kind === 'calibrate') {
+      over.box = [g.p, p]
+      return
+    }
+    if (g.kind === 'grid') {
+      over.grid = { ...g.grid, x: g.grid.x + dx, y: g.grid.y + dy }
+      return
+    }
+    if (g.kind === 'measure') {
+      over.measure[over.measure.length - 1] = p
+      return
+    }
+    if (tool.value === 'ping') {
+      if (g.kind !== 'ping') {
+        trail.push(p)
+        signal(g.kind, p, g.kind === 'sketch' ? trail : undefined)
+      }
+      return
+    }
+    if (g.kind === 'token' && g.moved) {
+      const ref = g.items[0]
+      let items
+      if (g.corner) {
+        const { x, y } = g.corner
+        const unit = grid.value.size * 0.92
+        const delta = ((client.x - g.client.x) * x + (client.y - g.client.y) * y) / (2 * cam.z * unit)
+        const free = clamp(g.size + delta, 0.25, 20)
+        const size = e.shiftKey ? clamp(Math.round(free * 2) / 2, 0.5, 20) : +free.toFixed(2)
+        const shift = (size - g.size) * unit / 2
+        over.drag[ref.id] = { ...bounded({ x: ref.x + x * shift, y: ref.y + y * shift }), size }
+        items = [{ id: ref.id, ...over.drag[ref.id] }]
+      } else {
+        const target = { x: ref.x + dx, y: ref.y + dy }
+        const anchor = e.ctrlKey || e.metaKey ? target : snap(target, grid.value)
+        items = g.items.map((t: Piece) => {
+          const q = bounded({ x: t.x + anchor.x - ref.x, y: t.y + anchor.y - ref.y })
+          over.drag[t.id] = q
+          return { id: t.id, ...q }
+        })
+      }
+      if (performance.now() - lastDrag > 32) {
+        lastDrag = performance.now()
+        void g.lock.then((ok: boolean) => {
+          if (ok && gesture === g) api.send({ op: 'drag', items, gesture: g.id })
+        })
+      }
+      return
+    }
+    if (over.draft) {
+      const pts = over.draft.points
+      if (['brush', 'paint', 'fogBrush', 'revealBrush'].includes(g.kind)) {
+        if (distance(p, pts[pts.length - 1]) > 3 / cam.z && pts.length < 512) pts.push(p)
+      } else pts[1] = p
+      if (!privileged(over.draft) && performance.now() - lastSignal > 100) signal('sketch', p, pts, false)
+    }
+  }
+  async function up(e: PointerEvent) {
+    pointers.delete(e.pointerId)
+    clearTimeout(long)
+    const g = gesture
+    if (!g || !state.value) return
+    gesture = null
+    if (g.kind === 'pan') {
+      if (g.right && !g.moved) context(e)
+      return
+    }
+    const p = position(e)
+    if (g.kind === 'addText') {
+      over.editing = g.mark
+    } else if (g.kind === 'bar') {
+      if (!g.moved) quick(g.client, g.hit, true)
+    } else if (g.kind === 'token') {
+      api.cancelDrag()
+      const items = g.items.map((t: Piece) => ({ id: t.id, version: t.version, patch: over.drag[t.id] }))
+      if (!g.moved) {
+        release(g)
+        return
+      }
+      if (await g.lock) {
+        const res = await update({ op: 'batch', items, gesture: g.id })
+        if (!res) release(g)
+      }
+      over.drag = {}
+    } else if (g.kind === 'box') {
+      over.selected = state.value.scene.pieces
+        .filter((t) => (t.x - p.x) * (t.x - g.p.x) <= 0 && (t.y - p.y) * (t.y - g.p.y) <= 0)
+        .map((t) => t.id)
+    } else if (g.kind === 'calibrate') {
+      over.grid = {
+        ...grid.value,
+        x: g.p.x,
+        y: g.p.y,
+        size: clamp(Math.max(Math.abs(p.x - g.p.x), Math.abs(p.y - g.p.y)), 8, 1024),
+      }
+    } else if (over.draft) {
+      // Select a new area template so its caption can be typed right away.
+      if (g.moved || g.kind.endsWith('Brush')) {
+        const fresh = !g.mark && !!over.draft.template
+        commitMark(over.draft, fresh)
+        // The caption now belongs to the selected template; the next one starts blank.
+        if (fresh) ink.caption = ''
+      }
+      else if (g.mark && g.handle < 0 && isText(g.mark)) over.editing = copy(g.mark)
+      over.draft = undefined
+    }
+    over.box = undefined
+  }
+  function key(e: KeyboardEvent) {
+    if (
+      !state.value ||
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLTextAreaElement ||
+      e.target instanceof HTMLSelectElement
+    )
+      return
+    if (e.key === 'Escape') {
+      if (over.editing) return finishText(true)
+      choose('select')
+      over.selected = []
+      return
+    }
+    if (e.key === 'Enter' && poly.length) {
+      finish()
+      return
+    }
+    if (shortcuts.stageZoomIn(e)) return zoom(1.2)
+    if (shortcuts.stageZoomOut(e)) return zoom(1 / 1.2)
+    if (shortcuts.move(e)) {
+      space = true
+      e.preventDefault()
+      return
+    }
+    if (state.value.preview || !state.value.canEdit) return
+    if (shortcuts.undo(e) || shortcuts.redo(e)) {
+      e.preventDefault()
+      void update({ op: shortcuts.undo(e) ? 'undo' : 'redo' })
+      return
+    }
+    if (shortcuts.copy(e)) {
+      clipboard = selected.value.map((t) => t.id)
+      return
+    }
+    if (shortcuts.paste(e) && clipboard.length) {
+      void batch(
+        'copy',
+        state.value.scene.pieces.filter((t) => clipboard.includes(t.id)),
+      )
+      return
+    }
+    if (shortcuts.delete(e) && (selectedMark.value || selected.value.length)) {
+      e.preventDefault()
+      if (selectedMark.value) deleteMark()
+      else void batch('remove')
+      return
+    }
+    if (over.grid && e.key.startsWith('Arrow')) {
+      e.preventDefault()
+      over.grid.x += Number(e.key === 'ArrowRight') - Number(e.key === 'ArrowLeft')
+      over.grid.y += Number(e.key === 'ArrowDown') - Number(e.key === 'ArrowUp')
+      return
+    }
+    if (tool.value === 'brush') {
+      if (shortcuts.drawBlend(e)) {
+        changeStyle({ blend: !(selectedMark.value || ink).blend })
+        return
+      }
+      if (shortcuts.drawFill(e)) {
+        changeStyle({ fill: !(selectedMark.value || ink).fill })
+        return
+      }
+      for (const [k, m] of Object.entries({
+        drawBrush: 'brush',
+        drawPaint: 'paint',
+        drawLine: 'line',
+        drawRect: 'rect',
+        drawCircle: 'circle',
+        drawTriangle: 'triangle',
+        drawPen: 'polygon',
+        drawErase: 'erase',
+      }))
+        if (shortcuts[k](e)) return choose('brush', m)
+    }
+    for (const [k, m] of Object.entries({
+      moveTool: 'pan',
+      drawingTool: 'brush',
+      fogTool: 'fog',
+      spellTemplateTool: 'cone',
+      measureTool: 'measure',
+      pointerTool: 'ping',
+      selectTool: 'select',
+    }))
+      if (shortcuts[k](e) && (m !== 'fog' || gm.value)) return choose(m)
+    if (shortcuts.textTool(e) || shortcuts.noteTool(e))
+      choose('brush', shortcuts.textTool(e) ? 'text' : 'note')
+  }
+  const keyUp = (e: KeyboardEvent) => {
+    if (e.key === ' ') space = false
+  }
+  const resize = () => {
+    fit()
+    if (canvas.value && state.value && canvas.value.clientWidth < 560) {
+      const t = state.value.scene.pieces[0]
+      if (t) {
+        const mid = center()
+        cam.z = Math.max(cam.z, Math.min(0.63, canvas.value.clientWidth / 640))
+        cam.x = mid.x - t.x * cam.z
+        cam.y = mid.y - t.y * cam.z
+      }
+    }
+    redraw()
+  }
+  watch([cam, over, state], redraw, { deep: true })
+  watch(live, (v) => {
+    over.live = v
+    const f = v.signals.find((s: any) => s.kind === 'focus')
+    if (f && lastFocus !== f.nonce) {
+      lastFocus = f.nonce
+      focus(f, f.zoom)
+    }
+  })
+  watch(state, (v) => {
+    if (!v) {
+      const el = canvas.value
+      if (el) el.width = el.width
+      return
+    }
+    const ids = new Set(v.scene.pieces.map((p) => p.id))
+    over.selected = over.selected.filter((id) => ids.has(id))
+    if (menu.value?.tokens.some(t => !ids.has(t.id))) menu.value = undefined
+    if (draft.value && !ids.has(draft.value.id)) {
+      draft.value = undefined
+      panel.value = ''
+    }
+    if (over.selectedMark && !over.selectedMark.startsWith('~') && !v.scene.marks.some(m => m.id === over.selectedMark)
+      && !over.pending.some(m => m.id === over.selectedMark)) {
+      over.editing = over.style = over.selectedMark = undefined
+      if (gesture?.kind === 'moveMark') cancel()
+    }
+  })
+  watch(
+    [() => state.value?.board.id, () => state.value?.preview, () => state.value?.gm,
+      () => state.value?.canEdit, () => state.value?.libraryManager],
+    ([board], [previous]) => {
+      cancel()
+      cancelAnimationFrame(animation)
+      over.selectedMark = undefined
+      over.local = undefined
+      draft.value = undefined
+      over.editing = undefined
+      over.pending = []
+      writes.clear()
+      panel.value = ''
+      over.selected = []
+      tool.value = mode.value = 'select'
+      over.grid = undefined
+      over.weather = undefined
+      over.live = { moving: [], signals: [] }
+      if (board !== previous) requestAnimationFrame(resize)
+      else redraw()
+    },
+  )
+  const observer = new ResizeObserver(resize)
+  onMounted(() => {
+    observer.observe(canvas.value!)
+    window.addEventListener('keydown', key)
+    window.addEventListener('keyup', keyUp)
+  })
+  onBeforeUnmount(() => {
+    observer.disconnect()
+    window.removeEventListener('keydown', key)
+    window.removeEventListener('keyup', keyUp)
+    cancelAnimationFrame(frame)
+    cancelAnimationFrame(animation)
+    clearTimeout(localTimer)
+    clearTimeout(long)
+    clearTimeout(discardTimer)
+  })
+  return {
+    gm,
+    cam,
+    over,
+    tool,
+    mode,
+    panel,
+    menu,
+    draft,
+    finishText,
+    changeStyle,
+    ink,
+    selected,
+    grid,
+    openForm,
+    editCaption,
+    finishCaption,
+    choose,
+    resetWeather,
+    saveWeather,
+    weatherDirty,
+    spawn,
+    batch,
+    inspect,
+    apply,
+    finish,
+    down,
+    move,
+    up,
+    dbl,
+    deleteMark,
+    selectedMark,
+    zoom,
+    fit,
+    locate,
+    signal,
+    world,
+    center,
+    cancelPointer(e: PointerEvent) {
+      pointers.delete(e.pointerId)
+      cancel()
+    },
+  }
+}
