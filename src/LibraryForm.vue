@@ -7,12 +7,14 @@ const props = defineProps<{
   items: Asset[]
   skipped: number
   folders: string[]
+  paths: { id: string; title: string }[]
   folder: string
   maps: boolean
 }>()
 const emit = defineEmits<{ cancel: []; submit: [payload: any] }>()
 const root = ref<HTMLFormElement>()
 const target = ref(props.folder || props.folders[0] || '')
+const newFolder = ref('')
 const mode = ref<'number' | 'replace'>('number')
 const prefix = ref((props.items[0]?.name.replace(/\s*\d+$/, '') || '') + ' ')
 const start = ref(1)
@@ -38,7 +40,8 @@ const names = computed(() =>
 )
 const valid = computed(() => {
   if (!props.items.length) return false
-  if (props.kind === 'move') return !!target.value.trim() && target.value.length <= 32
+  if (props.kind === 'move') return !props.maps && !target.value
+    ? !!newFolder.value.trim() : !!target.value.trim() && target.value.length <= 32
   if (props.kind === 'rename') return names.value.every((n) => n && n.length <= 64) && Number.isInteger(start.value)
   if (props.kind === 'grid')
     return grid.value.size >= 8 && grid.value.size <= 1024 && grid.value.distance > 0 && !!grid.value.unit.trim()
@@ -47,7 +50,8 @@ const valid = computed(() => {
 const skippedNote = computed(() => (props.skipped ? `，跳过 ${props.skipped} 项（内置或无权限）` : ''))
 function submit() {
   if (!valid.value) return
-  if (props.kind === 'move') emit('submit', { folder: target.value.trim() })
+  if (props.kind === 'move') emit('submit', props.maps ? { folder: target.value.trim() } :
+    target.value ? { folderId: target.value } : { folder: newFolder.value.trim() })
   else if (props.kind === 'rename')
     emit('submit', { names: Object.fromEntries(props.items.map((a, i) => [a.id, names.value[i]])) })
   else if (props.kind === 'grid') emit('submit', { grid: { ...grid.value, unit: grid.value.unit.trim() } })
@@ -60,9 +64,14 @@ onMounted(() => nextTick(() => root.value?.querySelector<HTMLElement>('input, bu
     <template v-if="kind === 'move'">
       <span>将 {{ items.length }} 项移动到{{ skippedNote }}</span>
       <div class="row">
-        <input v-model="target" list="library-folders" maxlength="32" required aria-label="目标文件夹"
+        <select v-if="!maps" v-model="target" aria-label="目标文件夹">
+          <option v-for="f in paths" :key="f.id" :value="f.id">{{ f.title }}</option>
+          <option value="">新建根目录…</option>
+        </select>
+        <input v-else v-model="target" list="library-folders" maxlength="32" required aria-label="目标文件夹"
           placeholder="选择或输入新文件夹" />
-        <datalist id="library-folders"><option v-for="f in folders" :key="f" :value="f" /></datalist>
+        <input v-if="!maps && !target" v-model="newFolder" maxlength="32" required aria-label="新文件夹名称" placeholder="新文件夹名称" />
+        <datalist v-if="maps" id="library-folders"><option v-for="f in folders" :key="f" :value="f" /></datalist>
         <button class="primary" :disabled="!valid"><Icon name="folder-input" />移动</button>
         <button type="button" @click="emit('cancel')">取消</button>
       </div>

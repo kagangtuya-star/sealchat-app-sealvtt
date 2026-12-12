@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { libraryDrag, thumb } from './assets'
-import { defaultGrid, type Asset } from './model'
+import { ancestors, defaultGrid, type Asset, type TokenFolder } from './model'
+import TokenTemplate from './TokenTemplate.vue'
 import type { connection } from './connection'
 import Icon from './Icon.vue'
 import LibraryForm from './LibraryForm.vue'
@@ -41,18 +42,51 @@ const deletable = (a: Asset) => manageable(a) && !!a.owner
 const tabEntries = computed(() =>
   props.tab === 'favorites' ? entries.value.filter((a) => state.value!.favorites.includes(a.id)) : entries.value,
 )
-const folders = computed(() =>
-  Array.from(new Set([...(state.value!.catalog.folders?.[library.value] || []), ...entries.value.map((a) => a.folder)])),
-)
-const folderList = computed(() =>
-  folders.value
-    .map((name) => ({ name, count: tabEntries.value.filter((a) => a.folder === name).length }))
-    .filter((f) => props.tab !== 'favorites' || f.count),
-)
+const template = ref<{ assets?: Asset[]; folder?: TokenFolder }>()
+const tree = computed(() => maps.value ? [] : state.value!.catalog.tokenFolders || [])
+const current = computed(() => tree.value.find(f => f.id === folder.value))
+const path = computed(() => ancestors(tree.value, folder.value))
+const collapsed = ref(new Set<string>())
+const location = (a: Asset) => maps.value ? a.folder : a.folderId || ''
+const folderList = computed(() => {
+  const counts = new Map<string, number>()
+  for (const a of tabEntries.value) counts.set(location(a), (counts.get(location(a)) || 0) + 1)
+  const rows: { id: string; name: string; title: string; depth: number; count: number; children: boolean; visible: boolean; preset?: boolean }[] = []
+  if (maps.value) {
+    for (const name of new Set([...(state.value!.catalog.folders?.maps || []), ...counts.keys()]))
+      rows.push({ id: name, name, title: name, depth: 0, count: counts.get(name) || 0, children: false, visible: true })
+  } else {
+    function visit(parent: string, depth: number, prefix: string, visible: boolean) {
+      for (const f of tree.value.filter(f => f.parentId === parent)) {
+        const title = prefix + f.name
+        const row = { id: f.id, name: f.name, title, depth, count: counts.get(f.id) || 0,
+          children: false, visible, preset: !!f.preset }
+        const start = rows.length
+        rows.push(row)
+        visit(f.id, depth + 1, title + ' / ', visible && !collapsed.value.has(f.id))
+        row.children = rows.length > start + 1
+        if (props.tab === 'favorites' && !row.count && !row.children) rows.pop()
+      }
+    }
+    visit('', 0, '', true)
+  }
+  return rows
+})
+const folders = computed(() => folderList.value.map(f => f.id))
+const folderDrag = 'application/x-vtt-folder'
+const moving = ref(false)
+const parent = ref('')
+async function moveFolder(id: string, parentId: string) {
+  if (await update({ op: 'moveFolder', library: 'assets', id, parentId })) {
+    moving.value = false
+    collapsed.value.delete(parentId)
+    folder.value = id
+  }
+}
 const filtered = computed(() =>
   tabEntries.value.filter(
     (a) =>
-      (!folder.value || a.folder === folder.value) &&
+      (!folder.value || location(a) === folder.value) &&
       (!query.value || a.name.toLowerCase().includes(query.value.toLowerCase())),
   ),
 )
@@ -74,13 +108,16 @@ function toggleMode() {
   else selectMode.value = true
 }
 const folderTools = computed(() => writable.value && props.tab !== 'favorites')
-const inFolder = computed(() => entries.value.filter((a) => a.folder === folder.value))
+const inFolder = computed(() => entries.value.filter(a => location(a) === folder.value ||
+  (!maps.value && ancestors(tree.value, a.folderId).some(f => f.id === folder.value))))
+const owned = (f: TokenFolder) => state.value!.libraryManager || f.owner === state.value!.uid
 const canRenameFolder = computed(
-  () => folderTools.value && !!folder.value && inFolder.value.every((a) => state.value!.libraryManager || a.owner === state.value!.uid),
+  () => folderTools.value && !!folder.value && inFolder.value.every(manageable) &&
+    (maps.value || tree.value.filter(f => ancestors(tree.value, f.id).includes(current.value!)).every(owned)),
 )
 const canDeleteFolder = computed(
-  () => folderTools.value && !!folder.value && !inFolder.value.length &&
-    !!state.value!.catalog.folders?.[library.value]?.includes(folder.value),
+  () => canRenameFolder.value && !inFolder.value.length &&
+    (maps.value ? !!state.value!.catalog.folders?.maps.includes(folder.value) : !tree.value.some(f => f.parentId === folder.value)),
 )
 const byIds = (ids: string[]) => entries.value.filter((a) => ids.includes(a.id))
 const formItems = computed(() => byIds(formIds.value).filter(form.value === 'delete' ? deletable : manageable))
@@ -89,12 +126,19 @@ watch(
   () => {
     folder.value = query.value = report.value = renaming.value = form.value = folderEdit.value = ''
     dragging.value = false
+    moving.value = false
+    template.value = undefined
     menu.value = undefined
     clear()
   },
 )
 watch(folders, (list) => {
   if (folder.value && !list.includes(folder.value)) folder.value = ''
+})
+watch(folder, () => {
+  moving.value = false
+  folderEdit.value = ''
+  for (const f of path.value.slice(0, -1)) collapsed.value.delete(f.id)
 })
 let noticeTimer = 0
 function notify(text: string, kind: 'error' | 'warn' | 'ok') {
@@ -155,8 +199,8 @@ async function copy(items: Asset[]) {
   notify(`已复制 ${r.created.length} 项${props.tab === 'favorites' ? '到棋子库' : ''}`, 'ok')
   if (props.tab === 'favorites') return
   if (made.some((a) => !filtered.value.includes(a))) {
-    const places = new Set(made.map((a) => a.folder))
-    folder.value = places.size === 1 ? made[0].folder : ''
+    const places = new Set(made.map(location))
+    folder.value = places.size === 1 ? location(made[0]) : ''
     query.value = ''
     await nextTick()
   }
@@ -218,6 +262,8 @@ function actionsFor(items: Asset[]): Action[] {
   }
   list.push({ key: 'copy', icon: 'copy', label: '复制', n: writable.value ? n : 0, run: () => copy(items) })
   const own = items.filter(manageable).length
+  if (!maps.value) list.push({ key: 'preset', icon: 'settings', label: n > 1 ? '批量编辑模板' : '编辑模板',
+    n: own, run: () => { template.value = { assets: items.filter(manageable) } } })
   list.push({ key: 'rename', icon: 'pencil', label: n > 1 ? '批量重命名' : '重命名', n: own,
     run: () => (n > 1 ? openForm('rename', items) : startRename(items[0])) })
   list.push({ key: 'move', icon: 'folder-input', label: '移动到…', n: own, run: () => openForm('move', items) })
@@ -227,7 +273,33 @@ function actionsFor(items: Asset[]): Action[] {
   return list
 }
 const barActions = computed(() => actionsFor(pickedItems.value))
-const menuActions = computed(() => (menu.value ? actionsFor(byIds(menu.value.ids)) : []))
+const menuActions = computed<Action[]>(() => {
+  if (!menu.value) return []
+  if (menu.value.ids.length) return actionsFor(byIds(menu.value.ids))
+  const node = current.value
+  if (!node) return []
+  const n = Number(canRenameFolder.value)
+  return [
+    { key: 'child', icon: 'folder-plus', label: '新建子文件夹', n: Number(path.value.length < 5), run: () => editFolder('new') },
+    { key: 'rename', icon: 'folder-pen', label: '重命名', n, run: () => editFolder('rename') },
+    { key: 'move', icon: 'folder-input', label: '移动文件夹', n, run: () => {
+      moving.value = true
+      parent.value = node.parentId
+      folderEdit.value = ''
+    } },
+    { key: 'copy', icon: 'copy', label: '复制文件夹', n: 1, run: async () => {
+      const result = await update({ op: 'copyFolder', library: 'assets', id: node.id })
+      if (result) folder.value = result.id
+    } },
+    { key: 'preset', icon: 'settings', label: '默认棋子属性', n, run: () => { template.value = { folder: node } } },
+    { key: 'delete', icon: 'trash-2', label: '删除空文件夹', danger: true, n: Number(canDeleteFolder.value), run: deleteFolder },
+  ]
+})
+function folderMenu(e: MouseEvent, id: string) {
+  if (!folderTools.value || maps.value || progress.value) return
+  folder.value = id
+  openMenu(e.clientX, e.clientY, [])
+}
 function hint(a: Action, n: number) {
   return a.n && a.n < n ? `${a.label}（可操作 ${a.n}/${n}）` : a.label
 }
@@ -334,23 +406,26 @@ function drag(a: Asset, e: DragEvent) {
   if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copyMove'
 }
 function folderOver(e: DragEvent, name: string) {
-  if (!writable.value || !e.dataTransfer?.types.includes(libraryDrag)) return
+  if (!writable.value || !e.dataTransfer?.types.some(t => t === libraryDrag || t === folderDrag)) return
   e.preventDefault()
   dropFolder.value = name
 }
 async function dropOn(e: DragEvent, name: string) {
   dropFolder.value = undefined
+  const id = e.dataTransfer?.getData(folderDrag)
+  if (id) return moveFolder(id, name)
+  if (!name) return
   let ids: string[] = []
   try {
     ids = JSON.parse(e.dataTransfer?.getData(libraryDrag) || '[]')
   } catch {}
-  const items = byIds(ids).filter((a) => a.folder !== name)
+  const items = byIds(ids).filter((a) => location(a) !== name)
   if (!items.length) return
   formIds.value = []
   const allowed = items.filter(manageable)
   const names = new Map(items.map((a) => [a.id, a.name]))
   const local = items.filter((a) => !allowed.includes(a)).map((a) => ({ id: a.id, code: 'PERMISSION_DENIED' }))
-  const r = allowed.length ? await batch('move', allowed.map((a) => a.id), { folder: name }) : undefined
+  const r = allowed.length ? await batch('move', allowed.map((a) => a.id), maps.value ? { folder: name } : { folderId: name }) : undefined
   summarize('移动', r?.done.length || 0, [...local, ...(r?.skipped || [])], names)
 }
 function key(e: KeyboardEvent) {
@@ -375,7 +450,8 @@ async function add(files?: FileList | null) {
   dragging.value = false
   if (!input.value || !files?.length || progress.value || !writable.value) return
   const map = maps.value
-  const destination = folder.value || '我的上传'
+  const destination = current.value?.name || folder.value || '我的上传'
+  const folderId = current.value?.id
   const queue = Array.from(files)
   const failed: string[] = []
   const owner = state.value!.uid
@@ -396,7 +472,7 @@ async function add(files?: FileList | null) {
         const item = await props.api.call({
           op: map ? 'map' : 'asset', url: result.url,
           name: (file.name.replace(/\.[^.]+$/, '').trim() || file.name).slice(0, 64),
-          folder: destination, width, height, grid: defaultGrid,
+          folder: destination, folderId, width, height, grid: defaultGrid,
         })
         if (map && queue.length === 1) await switchTo(item.id)
       } catch (e: any) {
@@ -414,24 +490,26 @@ async function add(files?: FileList | null) {
   }
 }
 function editFolder(kind: 'new' | 'rename') {
+  moving.value = false
   form.value = ''
   folderEdit.value = kind
-  folderName.value = kind === 'rename' ? folder.value : ''
+  folderName.value = kind === 'rename' ? current.value?.name || folder.value : ''
   nextTick(() => folderInput.value?.focus())
 }
 async function saveFolder() {
   const value = folderName.value.trim()
   if (!value) return
   const r = folderEdit.value === 'rename'
-    ? value === folder.value || (await update({ op: 'renameFolder', library: library.value, from: folder.value, to: value }))
-    : await update({ op: 'createFolder', library: library.value, name: value })
+    ? value === (current.value?.name || folder.value) || (await update({ op: 'renameFolder', library: library.value, id: current.value?.id, from: folder.value, to: value }))
+    : await update({ op: 'createFolder', library: library.value, parentId: current.value?.id, name: value })
   if (r) {
-    folder.value = value
+    folder.value = maps.value ? value : r.id || folder.value
     query.value = folderEdit.value = ''
   }
 }
 async function deleteFolder() {
-  if (await update({ op: 'deleteFolder', library: library.value, name: folder.value })) folder.value = ''
+  const up = current.value?.parentId || ''
+  if (await update({ op: 'deleteFolder', library: library.value, id: current.value?.id, name: folder.value })) folder.value = up
 }
 </script>
 <template>
@@ -471,13 +549,34 @@ async function deleteFolder() {
       <Icon name="search" /><input v-model="query" placeholder="搜索" aria-label="搜索素材" />
       <select v-model="folder" class="narrow" aria-label="素材文件夹" :disabled="!!progress">
         <option value="">全部文件夹</option>
-        <option v-for="f in folderList" :key="f.name" :value="f.name">{{ f.name }}</option>
+        <option v-for="f in folderList" :key="f.id" :value="f.id">{{ f.title }}</option>
       </select>
       <template v-if="folderTools">
-        <button class="narrow" title="新建文件夹" :disabled="!!progress" @click="editFolder('new')"><Icon name="folder-plus" /></button>
+        <button class="narrow" :title="current ? '新建子文件夹' : '新建文件夹'" :disabled="!!progress || path.length >= 5" @click="editFolder('new')"><Icon name="folder-plus" /></button>
         <button v-if="canRenameFolder" class="narrow" title="重命名文件夹" @click="editFolder('rename')"><Icon name="folder-pen" /></button>
       </template>
     </div>
+    <div v-if="current" class="row path">
+      <button title="上一级" @click="folder = current.parentId"><Icon name="chevron-left" /></button>
+      <div class="row grow crumbs">
+        <button v-for="f in path" :key="f.id" :title="f.name" @click="folder = f.id">{{ f.name }}</button>
+      </div>
+      <template v-if="canRenameFolder">
+        <button title="移动文件夹" @click="moving = !moving; parent = current.parentId; folderEdit = ''"><Icon name="folder-input" /></button>
+        <button class="narrow danger" title="删除空文件夹" :disabled="!canDeleteFolder" @click="deleteFolder"><Icon name="trash-2" /></button>
+        <button title="默认棋子属性" :class="{ active: !!current.preset }" @click="template = { folder: current }"><Icon name="settings" /></button>
+      </template>
+      <button v-if="folderTools" title="文件夹操作" @click="folderMenu($event, folder)"><Icon name="ellipsis-vertical" /></button>
+    </div>
+    <form v-if="moving && current" class="row" @submit.prevent="moveFolder(folder, parent)" @keydown.esc.stop.prevent="moving = false">
+      <select v-model="parent" aria-label="上级文件夹">
+        <option value="">棋子库根目录</option>
+        <option v-for="f in folderList" :key="f.id" :value="f.id"
+          :disabled="ancestors(tree, f.id).some(n => n.id === folder) || f.depth >= 4">{{ f.title }}</option>
+      </select>
+      <button class="primary">移动</button>
+      <button type="button" @click="moving = false">取消</button>
+    </form>
     <form v-if="folderEdit" class="row" @submit.prevent="saveFolder" @keydown.esc.stop.prevent="folderEdit = ''">
       <input ref="folderInput" v-model="folderName" aria-label="文件夹名称" placeholder="文件夹名称" maxlength="32" required />
       <button class="primary" :disabled="!folderName.trim()">{{ folderEdit === 'new' ? '创建' : '重命名' }}</button>
@@ -488,21 +587,31 @@ async function deleteFolder() {
       <button title="关闭提示" @click="report = ''"><Icon name="x" /></button>
     </div>
     <LibraryForm v-if="form" :key="form + formIds.join()" :kind="form" :items="formItems"
-      :skipped="formIds.length - formItems.length" :folders="folders" :folder="folder" :maps="maps"
+      :skipped="formIds.length - formItems.length" :folders="folders" :paths="folderList" :folder="folder" :maps="maps"
       @cancel="form = ''" @submit="submitForm" />
     <div class="library-body">
       <nav class="folders" aria-label="文件夹">
-        <button :class="{ active: !folder, target: dropFolder === '' }" @click="folder = ''">
+        <button :class="{ active: !folder, target: dropFolder === '' }" @click="folder = ''"
+          @dragover="folderOver($event, '')" @dragleave="dropFolder = undefined" @drop.prevent.stop="dropOn($event, '')">
           <span class="grow">全部</span><small>{{ tabEntries.length }}</small>
         </button>
-        <button v-for="f in folderList" :key="f.name" :title="f.name"
-          :class="{ active: folder === f.name, target: dropFolder === f.name }"
-          @click="folder = f.name" @dragover="folderOver($event, f.name)"
-          @dragleave="dropFolder === f.name && (dropFolder = undefined)" @drop.prevent.stop="dropOn($event, f.name)">
-          <Icon name="folder" :size="14" /><span class="grow">{{ f.name }}</span><small>{{ f.count }}</small>
-        </button>
+        <div v-for="f in folderList" v-show="f.visible" :key="f.id" class="row branch"
+          :style="{ paddingLeft: f.depth * 10 + 'px' }" @contextmenu.prevent="folderMenu($event, f.id)"
+          :class="{ target: dropFolder === f.id }" @dragover="folderOver($event, f.id)"
+          @dragleave="dropFolder === f.id && (dropFolder = undefined)" @drop.prevent.stop="dropOn($event, f.id)">
+          <button v-if="f.children" :title="collapsed.has(f.id) ? '展开' : '收起'" :aria-expanded="!collapsed.has(f.id)"
+            @click="collapsed.has(f.id) ? collapsed.delete(f.id) : collapsed.add(f.id)">
+            <Icon :name="collapsed.has(f.id) ? 'chevron-right' : 'chevron-down'" :size="14" />
+          </button>
+          <button class="grow" :title="f.title" :class="{ active: folder === f.id }"
+            :draggable="!touch && folderTools && !maps && tree.some(n => n.id === f.id && owned(n))"
+            @dragstart="$event.dataTransfer?.setData(folderDrag, f.id)" @click="folder = f.id"
+            @dblclick="canRenameFolder && editFolder('rename')">
+            <Icon :name="f.preset ? 'settings' : 'folder'" :size="14" /><span class="grow">{{ f.name }}</span><small>{{ f.count }}</small>
+          </button>
+        </div>
         <div v-if="folderTools" class="row folder-tools">
-          <button title="新建文件夹" :disabled="!!progress" @click="editFolder('new')"><Icon name="folder-plus" :size="15" /></button>
+          <button :title="current ? '新建子文件夹' : '新建文件夹'" :disabled="!!progress || path.length >= 5" @click="editFolder('new')"><Icon name="folder-plus" :size="15" /></button>
           <button title="重命名文件夹" :disabled="!canRenameFolder" @click="editFolder('rename')"><Icon name="folder-pen" :size="15" /></button>
           <button title="删除空文件夹" class="danger" :disabled="!canDeleteFolder" @click="deleteFolder">
             <Icon name="trash-2" :size="15" />
@@ -574,6 +683,7 @@ async function deleteFolder() {
         </button>
       </div>
     </Teleport>
+    <TokenTemplate v-if="template && writable" :api="api" v-bind="template" @close="template = undefined" />
   </section>
 </template>
 <style scoped>
@@ -610,7 +720,14 @@ async function deleteFolder() {
 .folders small {
   font-variant-numeric: tabular-nums;
 }
-.folders > button.target {
+.branch, .path, .crumbs { gap: 0; }
+.branch button, .path button { padding: 4px; min-height: 28px; }
+.branch .grow, .crumbs { flex: 1; min-width: 0; }
+.branch span, .crumbs button { text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.crumbs button { display: block; flex: 0 1 auto; }
+.crumbs button + button::before { content: '/ '; color: #a5b8b4; }
+.crumbs button:last-child { color: var(--mint); }
+.folders .target {
   outline: 2px dashed var(--mint);
   outline-offset: -2px;
 }
@@ -694,7 +811,8 @@ async function deleteFolder() {
 .library-menu {
   z-index: 20;
   gap: 1px;
-  flex-wrap: nowrap;
+  max-width: calc(100vw - 8px);
+  flex-wrap: wrap;
 }
 .library-menu .count {
   padding: 0 6px 0 4px;
