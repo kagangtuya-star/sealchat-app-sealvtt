@@ -405,6 +405,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
     return { id: chosen.id }
   }
   if (op !== 'read') fresh(input.board === board.id)
+  if (op === 'spawn' && input.catalogRevision !== undefined) fresh(input.catalogRevision === catalogDoc.revision)
   const key = `scene:${channel}:${board.id}`
   const doc = await read<Stored>(key, { assets: [] })
   const room = roomFor(key)

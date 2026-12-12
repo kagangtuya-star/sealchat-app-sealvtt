@@ -287,6 +287,17 @@ export function manageBattle(scene: Scene, input: any) {
   else if (!b.ids.includes(b.current)) b.current = b.ids[0]
 }
 
+function numberedName(asset: Asset, pieces: Piece[], mode: string) {
+  const used = new Set(pieces.filter(p => p.asset === asset.id).map(p => p.name))
+  for (let n = 1; ; n++) {
+    let suffix = ''
+    if (mode === 'letter') {
+      for (let i = n; i; i = Math.floor((i - 1) / 26)) suffix = String.fromCharCode(65 + (i - 1) % 26) + suffix
+    } else suffix = String(n)
+    const name = `${asset.name.slice(0, 63 - suffix.length)} ${suffix}`
+    if (!used.has(name)) return name
+  }
+}
 export function edit(
   scene: Scene,
   board: Board,
@@ -308,6 +319,8 @@ export function edit(
     const many = Array.isArray(input.items)
     const items: any[] = many ? input.items : [input]
     requireThat(items.length > 0 && items.length <= 24)
+    const numbering = one(input.numbering ?? 'off', ['off', 'number', 'letter'])
+    const visible = gm ? scene.pieces : scene.pieces.filter(p => view.ids.has(p.id))
     const ids = items.map((item) => {
       const a = catalog.assets.find((a) => a.id === item?.asset)
       requireThat(a)
@@ -319,8 +332,8 @@ export function edit(
         t.modifier = 0
         t.bars = t.bars.filter(b => !b.private)
       }
-      let n = 1
-      while (scene.pieces.some((p) => !p.hidden && p.name === t.name)) t.name = `${a.name.slice(0, 58)} ${++n}`
+      if (numbering !== 'off') t.name = numberedName(a, visible, numbering)
+      if (!gm) visible.push(t)
       scene.pieces.push(t)
       return t.id
     })
