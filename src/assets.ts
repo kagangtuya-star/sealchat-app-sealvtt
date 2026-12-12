@@ -9,7 +9,7 @@ export function url(a?: Asset) {
   const id = builtinOf(a)
   return (
     a.url ||
-    files[`./legacy/tokens/${id}.png`] ||
+    files[`./legacy/tokens/${id === 'Blood Hunter' ? 'BloodHunter' : id}.png`] ||
     files[`./legacy/maps/${id === 'Ruin' ? 'Stone' : id}.jpg`]
   )
 }
@@ -41,15 +41,35 @@ export function image(src: string, invalidate: () => void) {
     const img = new Image()
     if (import.meta.env.DEV && src.startsWith('/')) img.crossOrigin = 'anonymous'
     const done = () => {
+      if (cache.get(src) !== img) return
       const listeners = waiting.get(src)
       waiting.delete(src)
       listeners?.forEach((f) => f())
     }
     img.onload = done
-    img.onerror = done
+    let retried = false
+    img.onerror = () => {
+      if (cache.get(src) !== img) return
+      if (!retried) {
+        retried = true
+        setTimeout(() => {
+          if (cache.get(src) === img) img.src = src
+        }, 500)
+        return
+      }
+      // Allow a later redraw to reload the image without requesting it every frame.
+      setTimeout(() => {
+        if (cache.get(src) === img) cache.delete(src)
+      }, 30000)
+      done()
+    }
     waiting.set(src, new Set())
     img.src = src
-    if (cache.size > 200) cache.delete(cache.keys().next().value!)
+    if (cache.size > 200) {
+      const oldest = cache.keys().next().value!
+      cache.delete(oldest)
+      waiting.delete(oldest)
+    }
     cache.set(src, img)
   }
   waiting.get(src)?.add(invalidate)
