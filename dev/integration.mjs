@@ -279,10 +279,11 @@ try {
   assert(thunders.every((s) => s.seed === 4242))
   offThunder()
   offHear()
+  const materialUrl = 'https://example.invalid/api/v1/attachment/demo'
   const material = await player('asset', {
     name: 'test',
     folder: 'A',
-    url: 'https://example.invalid/api/v1/attachment/demo',
+    url: materialUrl,
   })
   assert((await other('read')).catalog.assets.some((a) => a.id === material.id))
   await assert.rejects(other('deleteAsset', { id: material.id }), denied)
@@ -316,7 +317,7 @@ try {
   const assetList = await pieces()
   const made = doubles.created.map((id) => assetList.find((a) => a.id === id))
   assert.deepEqual(made.map((a) => [a.source, a.folder, a.url]),
-    [['Wizard', '我的上传', ''], [undefined, 'A', material.url]])
+    [['Wizard', '我的上传', ''], [undefined, 'A', materialUrl]])
   await assert.rejects(library(other, 'assets', 'move', doubles.created, { folder: '队伍' }), denied)
   const moved = await library(player, 'assets', 'move', [wizardCopy, materialCopy, 'Wizard'], { folder: '队伍' })
   assert.deepEqual([moved.done, moved.skipped], [doubles.created, [{ id: 'Wizard', code: 'PERMISSION_DENIED' }]])
@@ -327,7 +328,9 @@ try {
   await player('createFolder', { library: 'assets', name: '临时' })
   await player('renameFolder', { library: 'assets', from: '临时', to: '临时 2' })
   await assert.rejects(player('renameFolder', { library: 'assets', from: '职业', to: '我的职业' }), denied)
-  await assert.rejects(player('deleteFolder', { library: 'assets', name: '队伍' }), { code: 'NOT_EMPTY' })
+  // The RPC adapter maps non-public application codes (NOT_EMPTY) to APP_ERROR.
+  const notEmpty = { code: 'APP_ERROR', message: '文件夹不为空' }
+  await assert.rejects(player('deleteFolder', { library: 'assets', name: '队伍' }), notEmpty)
   await player('deleteFolder', { library: 'assets', name: '临时 2' })
   const removal = await library(player, 'assets', 'delete', [material.id, ...doubles.created])
   assert.deepEqual([removal.done, removal.skipped], [doubles.created, [{ id: material.id, code: 'IN_USE' }]])
@@ -340,6 +343,53 @@ try {
   assert.equal((await other('read')).scene.pieces.length, 0)
   await gm('switch', { id: 'Stone' })
   assert.equal((await player('read')).board.id, 'Stone')
+  const preset = async (who, data) => who('tokenPreset', { catalogRevision: (await who('read')).catalogRevision, ...data })
+  const create = async (name, parentId = '') => (await gm('createFolder', { library: 'assets', name, parentId })).id
+  const rootId = await create('遭遇')
+  const sub = await create('入口', rootId)
+  const third = await create('第三层', sub)
+  const fifth = await create('第五层', await create('第四层', third))
+  await assert.rejects(create('第六层', fifth), { code: 'INVALID_PARAMS' })
+  await assert.rejects(gm('moveFolder', { library: 'assets', id: rootId, parentId: sub }), { code: 'INVALID_PARAMS' })
+  await assert.rejects(gm('deleteFolder', { library: 'assets', id: rootId }), notEmpty)
+  const place = async (who, asset) => token((await who('spawn', { board: 'Stone', x: 200, y: 200, asset })).id)
+  const normal = await place(gm, 'Wizard')
+  assert.deepEqual([normal.size, normal.sight, normal.angle, normal.lit, normal.shareVision], [1, 6, 360, false, false])
+  await gm('lighting', { board: 'Stone', dynamic: true, dark: false })
+  assert.equal((await player('read')).scene.pieces.length, 0)
+  await gm('lighting', { board: 'Stone', dynamic: false, dark: false })
+  const { id: [saved] } = await preset(player, {
+    ids: ['Wizard'], patch: { size: 3 }, name: '法师模板', saveAs: true, destination: sub,
+  })
+  assert.equal((await pieces()).find(a => a.id === saved).source, 'Wizard')
+  const secret = { name: 'secret-hp', max: 20, value: 20, private: true, color: '#334455' }
+  await preset(gm, { folderId: rootId, patch: { size: 2, sight: 12, lit: true, bars: [secret], shareVision: true } })
+  await preset(gm, { folderId: sub, patch: { lit: false, angle: 180 } })
+  await assert.rejects(preset(player, { ids: [saved], patch: { shareVision: true } }), denied)
+  await assert.rejects(preset(player, { ids: [saved], patch: { bars: [secret] } }), denied)
+  await assert.rejects(preset(player, { ids: [saved], patch: { x: 0 } }), { code: 'INVALID_PARAMS' })
+  await assert.rejects(preset(gm, { ids: [saved], patch: { size: 0 } }), { code: 'INVALID_PARAMS' })
+  await assert.rejects(preset(gm, { ids: [saved], patch: {}, catalogRevision: -1 }), { code: 'REVISION_CONFLICT' })
+  const placedTemplate = await place(gm, saved)
+  assert.deepEqual([placedTemplate.size, placedTemplate.lit, placedTemplate.sight, placedTemplate.angle,
+    placedTemplate.shareVision, placedTemplate.bars], [3, false, 12, 180, true, [secret]])
+  assert(!JSON.stringify((await player('read')).catalog).includes('secret-hp'))
+  assert(!JSON.stringify((await gm('read', { preview: true })).catalog).includes('secret-hp'))
+  const safe = await place(player, saved)
+  assert.deepEqual([safe.shareVision, safe.bars], [false, []])
+  await preset(player, { ids: [saved], patch: { size: null, bars: [] } })
+  await preset(gm, { folderId: rootId, patch: { size: 4, sight: 0 } })
+  const reset = await place(gm, saved)
+  assert.deepEqual([reset.size, reset.sight, reset.bars], [4, 0, []])
+  assert.equal((await token(placedTemplate.id)).size, 3)
+  await gm('moveFolder', { library: 'assets', id: sub, parentId: '' })
+  assert.equal((await place(gm, saved)).size, 1)
+  const copiedTree = await player('copyFolder', { library: 'assets', id: sub })
+  const afterCopy = (await gm('read')).catalog
+  assert(afterCopy.tokenFolders.some(f => f.parentId === copiedTree.id && f.name === '第三层'))
+  assert(afterCopy.assets.some(a => a.folderId === copiedTree.id && a.source === 'Wizard' && a.id !== saved))
+  assert.deepEqual(afterCopy.tokenFolders.find(f => f.id === copiedTree.id).preset, { lit: false })
+  console.log('Token templates, folder inheritance, snapshots, permissions and vision passed')
   assert.equal((await other('read')).board.id, 'Grass')
   await gm('switch', { id: 'Ruin' })
   sessions[1].disconnect()
@@ -404,7 +454,9 @@ try {
   instance.stopBackend()
   const restarted = await gm('read')
   assert.deepEqual(restarted.scene, large.scene)
-  assert.deepEqual(restarted.catalog.folders, { maps: ['遗迹'], assets: ['队伍'] })
+  assert.deepEqual(restarted.catalog.folders, { maps: ['遗迹'], assets: ['队伍', '遭遇', '入口', '入口 副本'] })
+  assert.deepEqual(restarted.catalog.tokenFolders, large.catalog.tokenFolders)
+  assert.deepEqual(restarted.catalog.assets, large.catalog.assets)
   console.log({
     clients: players.length,
     pieces: final.scene.pieces.length,
