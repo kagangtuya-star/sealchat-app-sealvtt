@@ -48,7 +48,7 @@ const frame = computed(() => {
   const grow = (a: number, b: number) => Math.max(0, 64 - (b - a)) / 2
   const gx = grow(left, right), gy = grow(top, bottom)
   const width = right - left + 2 * gx, height = bottom - top + 2 * gy
-  // Captions and bars clear the side columns of a small token instead of covering them.
+  // Keep the resource panel clear of the side columns on small tokens.
   const column = Math.max(4, props.gm ? 5 : 2)
   const reach = Math.max(height / 2 + 12, (column * 38 + (column - 1) * 7) / 2 + 8)
   return {
@@ -419,7 +419,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 5px;
 }
-.hud-top { bottom: calc(50% + var(--reach)); max-width: 320px; }
+.hud-top { bottom: calc(100% + 12px); max-width: min(320px, 100% + 16px); }
 .hud-bottom { top: calc(50% + var(--reach)); width: var(--panel); max-width: 320px; }
 .pill {
   display: inline-flex;
@@ -437,7 +437,7 @@ onBeforeUnmount(() => {
 }
 .pill.title { font-weight: 700; font-size: 14px; }
 .pill.empty { color: #93a29f; border-style: dashed; }
-.pill input { width: 150px; padding: 0 2px; background: transparent; border: 0; outline: none; }
+.pill input { width: 150px; min-width: 0; padding: 0 2px; background: transparent; border: 0; outline: none; }
 .pill.title input { font-weight: 700; }
 .pill:disabled { opacity: 1; }
 .hud-bar {
