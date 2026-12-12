@@ -1,0 +1,368 @@
+import assert from 'node:assert/strict'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { dirname, resolve } from 'node:path'
+import { realpathSync } from 'node:fs'
+
+// Run with the locally built CLI that provides the trusted backend context.
+const cli = realpathSync(process.argv[2])
+const { startDev } = await import(pathToFileURL(resolve(dirname(cli), 'index.mjs')))
+const root = fileURLToPath(new URL('../', import.meta.url))
+const host = await startDev(root, { port: 0, static: true })
+try {
+  const world = host.runtime.worlds.get('W')
+  const channel = world.channels.get('C1')
+  const instance = world.instances.get('app')
+  const sessions = [...host.runtime.clients]
+  const rpc = (vc) => {
+    const { client } = vc.openApp(instance)
+    const call = (op, params = {}) => client.backend.call('vtt', { op, board: 'Ruin', ...params })
+    call.stream = client.realtime
+    return call
+  }
+  const [gm, player, other] = sessions.map(rpc)
+  const players = [gm, player]
+  for (let i = 2; i < 12; i++) players.push(rpc(channel.connect({ userId: `user${i}`, role: 'member' })))
+  const edit = (p, patch) => gm('batch', { items: [{ id: p.id, version: p.version, patch }] })
+  const token = async (id) => (await gm('read')).scene.pieces.find((p) => p.id === id)
+  const order = async (action, params = {}) => gm('battle', { action, ...params })
+  const draw = (kind, x, y, x2, y2) =>
+    gm('draw', {
+      mark: {
+        kind,
+        color: '#ffffff',
+        width: 3,
+        points: [
+          { x, y },
+          { x: x2, y: y2 },
+        ],
+      },
+    })
+  const denied = (e) => e.code === 'PERMISSION_DENIED'
+  assert.equal((await gm('read')).gm, true)
+  assert.equal((await player('read', { gm: true, preview: false })).gm, false)
+  const side = rpc(world.channels.get('C2').connect({ userId: 'bob' }))
+  world.setChannelManager('bob', 'C1', true)
+  await host.runtime.scheduler.flush()
+  const promoted = await player('read')
+  assert.equal(promoted.gm, true)
+  assert.equal(promoted.libraryManager, false)
+  assert.equal((await side('read')).gm, false)
+  await assert.rejects(player('template', { id: 'Ruin' }), denied)
+  await player('switch', { id: 'Ruin' })
+  world.setChannelManager('bob', 'C1', false)
+  world.setRole('bob', 'admin')
+  await host.runtime.scheduler.flush()
+  assert.equal((await side('read')).libraryManager, true)
+  world.setRole('bob', 'member')
+  await host.runtime.scheduler.flush()
+  assert.equal((await player('read')).gm, false)
+  await assert.rejects(other('spawn', { asset: 'Wizard', x: 20, y: 30 }), denied)
+  await assert.rejects(player('readBad', { gm: true }), denied)
+  await assert.rejects(player('switch', { id: 'Grass' }), denied)
+  await assert.rejects(player('draw', { mark: { kind: 'wall' } }), denied)
+  const note = {
+    kind: 'note', text: '第一行\n  第二行', fontSize: 32, color: '#ffcc33', width: 4,
+    points: [{ x: 180, y: 180 }, { x: 180, y: 180 }],
+  }
+  const { id: noteId } = await player('draw', { mark: note })
+  const readNote = async () => (await gm('read')).scene.marks.find(m => m.id === noteId)
+  assert.equal((await readNote()).text, note.text)
+  await player('draw', { id: noteId, version: 1, mark: { ...note, rotation: 37.5, fontSize: 48 } })
+  assert.equal((await readNote()).rotation, 37.5)
+  await player('undo')
+  assert.equal((await readNote()).fontSize, 32)
+  await player('redo')
+  assert.equal((await readNote()).fontSize, 48)
+  for (const invalid of [{ rotation: 361 }, { fontSize: 0 }, { text: ' \n' }])
+    await assert.rejects(player('draw', { mark: { ...note, ...invalid } }), { code: 'INVALID_PARAMS' })
+  await player('draw', { id: noteId, version: (await readNote()).version, remove: true })
+  const { id: area } = await gm('draw', { mark: {
+    kind: 'rect', template: true, rotation: 25, width: 2, color: '#55aa77', text: ' 火球术 ',
+    points: [{ x: 140, y: 160 }, { x: 320, y: 260 }],
+  } })
+  const shared = (await player('read')).scene.marks.find(m => m.id === area)
+  assert.equal(shared.template, true)
+  assert.equal(shared.text, '火球术')
+  await assert.rejects(gm('draw', { id: area, version: 1, mark: { ...shared, text: '长'.repeat(33) } }),
+    { code: 'INVALID_PARAMS' })
+  const { id: plain } = await gm('draw', { mark: { kind: 'rect', width: 2, color: '#55aa77', text: '无效',
+    points: [{ x: 140, y: 160 }, { x: 320, y: 260 }] } })
+  assert.equal((await gm('read')).scene.marks.find(m => m.id === plain).text, '')
+  await gm('draw', { id: plain, version: 1, remove: true })
+  await gm('draw', { id: area, version: 1, remove: true })
+  const mapFolder = { library: 'maps', name: '遗迹' }
+  await assert.rejects(player('createFolder', mapFolder), denied)
+  await assert.rejects(other('createFolder', { library: 'assets', name: '只读' }), denied)
+  await gm('createFolder', mapFolder)
+  await player('createFolder', { library: 'assets', name: '队伍' })
+  await assert.rejects(player('createFolder', { library: 'assets', name: ' 队伍 ' }), { code: 'INVALID_PARAMS' })
+  assert.deepEqual((await gm('read')).catalog.folders, { maps: ['遗迹'], assets: ['队伍'] })
+  assert.deepEqual((await player('read')).catalog.folders, { maps: [], assets: ['队伍'] })
+  await assert.rejects(player('folder', { library: 'maps', id: 'Grass', name: '遗迹' }), denied)
+  await gm('folder', { library: 'maps', id: 'Grass', name: '遗迹' })
+  assert.equal((await gm('read')).catalog.maps.find(m => m.id === 'Grass').folder, '遗迹')
+  const items = ['p0', 'p1'].map(id => ({
+    id, version: 1, patch: { size: 1.375, effects: ['flame', 'shield'], label: '队伍' },
+  }))
+  await assert.rejects(player('batch', { items: [items[0], { ...items[1], version: 2 }] }), { code: 'REVISION_CONFLICT' })
+  assert.equal((await token('p0')).size, 1)
+  await assert.rejects(edit(await token('p0'), { effects: ['unknown'] }), { code: 'INVALID_PARAMS' })
+  await player('batch', { items })
+  for (const { id } of items) {
+    const updated = await token(id)
+    assert.equal(updated.size, 1.375)
+    assert.deepEqual(updated.effects, ['flame', 'shield'])
+    assert.equal(updated.label, '队伍')
+  }
+  await player('undo')
+  assert.equal((await token('p1')).size, 1)
+  await order('join', { ids: ['p0', 'p3', 'p4'] })
+  const beforeHide = await player('read')
+  await edit(await token('p4'), { hidden: true, name: 'secret-unit' })
+  world.setChannelManager('bob', 'C1', true)
+  await host.runtime.scheduler.flush()
+  const privateView = await player('read')
+  assert(privateView.scene.pieces.some((t) => t.id === 'p4'))
+  world.setChannelManager('bob', 'C1', false)
+  await host.runtime.scheduler.flush()
+  const demoted = await player('read', {
+    revision: privateView.revision, catalogRevision: privateView.catalogRevision, full: true,
+  })
+  assert(!demoted.scene.pieces.some((t) => t.id === 'p4'))
+  assert.equal(demoted.gm, false)
+  const filteredDelta = await player('read', {
+    revision: beforeHide.revision,
+    catalogRevision: beforeHide.catalogRevision,
+    full: false,
+  })
+  assert(!filteredDelta.delta.pieces.ids.includes('p4'))
+  assert(!JSON.stringify(filteredDelta).includes('secret-unit'))
+  await order('sort', { ids: ['p0', 'p4', 'p3'] })
+  const publicTurn = (await player('read')).scene.battle
+  await order('next')
+  const publicView = await player('read')
+  assert.deepEqual(publicView.scene.battle.ids, ['p0', 'p3'])
+  assert.deepEqual(publicView.scene.battle, publicTurn)
+  assert.equal((await gm('read')).scene.battle.current, 'p4')
+  assert(!JSON.stringify(publicView).includes('secret-unit'))
+  await assert.rejects(player('lock', { items: [{ id: 'p4' }] }), denied)
+  const hidden = { items: [{ id: 'p4' }], gesture: 'hidden' }
+  const privateMoves = [], leaks = []
+  const offSecret = gm.stream.on('vtt', f => privateMoves.push(f), { audience: 'managers' })
+  for (const peer of [player, other]) {
+    peer.stream.on('vtt', f => { if (f.moving?.some(m => m.id === 'p4')) leaks.push(f) })
+    peer.stream.on('vtt', f => leaks.push(f), { audience: 'managers' })
+  }
+  await gm('lock', { ...hidden, gesture: 'previous' })
+  await gm('lock', hidden)
+  await assert.rejects(gm('release', { ...hidden, gesture: 'previous' }), { code: 'REVISION_CONFLICT' })
+  await assert.rejects(gm('batch', { ...hidden, gesture: 'previous' }), { code: 'REVISION_CONFLICT' })
+  assert(await gm.stream.send('vtt', { board: 'Ruin', revision: (await gm('read')).revision,
+    op: 'drag', gesture: hidden.gesture, items: [{ id: 'p4', x: 321, y: 432, size: 1.75 }] }))
+  await host.runtime.scheduler.flush()
+  assert.equal(privateMoves[0]?.moving[0]?.id, 'p4')
+  assert.equal(privateMoves[0]?.moving[0]?.point.size, 1.75)
+  assert.equal((await token('p4')).size, 1)
+  assert.deepEqual(leaks, [])
+  offSecret()
+  await gm('release', hidden)
+  await gm('lighting', { dynamic: true, dark: false })
+  await draw('door', 750, 0, 750, 1024)
+  const occluded = await player('read')
+  assert(!occluded.scene.pieces.some((p) => p.id === 'p3'))
+  assert.equal(occluded.scene.battle.known.p3.name, '地精 1')
+  assert(occluded.mask.includes('1'))
+  assert(!occluded.scene.marks.length)
+  await edit(await token('p3'), { name: 'secret-location', label: 'do-not-disclose' })
+  assert(!JSON.stringify(await player('read')).includes('secret-location'))
+  const door = (await gm('read')).scene.marks[0]
+  await gm('draw', { id: door.id, version: door.version, mark: { ...door, open: true } })
+  assert((await player('read')).scene.pieces.some((p) => p.id === 'p3'))
+  await draw('fog', 800, 0, 1600, 1024)
+  assert(!(await player('read')).scene.pieces.some((p) => p.id === 'p3'))
+  await gm('clearFog')
+  await gm('lighting', { dynamic: true, dark: true })
+  assert.equal((await player('read')).scene.pieces.length, 0)
+  await edit(await token('p0'), { dim: 4, light: 1, lit: true, angle: 120 })
+  assert((await player('read')).mask.includes('3'))
+  await edit(await token('p0'), { lit: false, angle: 360 })
+  await draw('light', 620, 480, 800, 480)
+  assert((await player('read')).scene.pieces.length > 0)
+  await gm('lighting', { dynamic: false, dark: false })
+  await draw('fog', 800, 0, 1600, 1024)
+  const line = { kind: 'line', width: 2, color: '#eeeeee', rotation: 90,
+    points: [{ x: 750, y: 300 }, { x: 750, y: 500 }] }
+  await assert.rejects(player('draw', { mark: line }), denied)
+  const hiddenLine = await gm('draw', { mark: line })
+  assert(!(await player('read')).scene.marks.some(m => m.id === hiddenLine.id))
+  await gm('clearFog')
+  assert((await player('read')).scene.marks.some(m => m.id === hiddenLine.id))
+  await gm('draw', { id: hiddenLine.id, version: 1, remove: true })
+  await order('end')
+  assert.equal((await gm('read')).scene.pieces.length, 6)
+  const p = await token('p1')
+  await player('batch', {
+    items: [
+      {
+        id: p.id,
+        version: p.version,
+        patch: { bars: [{ name: 'HP', max: 12, value: 9, color: '#ff0000' }] },
+      },
+    ],
+  })
+  await player('undo')
+  assert.equal((await token('p1')).bars.length, 0)
+  await player('redo')
+  assert.equal((await token('p1')).bars[0].value, 9)
+  await edit(await token('p1'), { locked: true })
+  await assert.rejects(player('undo'), (e) => e.code === 'REVISION_CONFLICT')
+  await assert.rejects(player('lock', { items: [{ id: 'p1' }] }), denied)
+  await edit(await token('p2'), {
+    bars: [{ name: 'secret-bar', max: 20, value: 14, color: '#ff0000', private: true }],
+  })
+  const visible = (await player('read')).scene.pieces.find((p) => p.id === 'p2')
+  assert.equal(visible.bars.length, 0)
+  await player('batch', {
+    items: [
+      {
+        id: 'p2',
+        version: visible.version,
+        patch: { bars: [{ name: 'HP', value: 3, max: 5, color: '#225566' }] },
+      },
+    ],
+  })
+  assert.equal((await token('p2')).bars[1].name, 'secret-bar')
+  assert(!JSON.stringify(await player('read')).includes('secret-bar'))
+  await gm('timer', { ms: 60000 })
+  assert((await player('read')).scene.timer > Date.now())
+  await assert.rejects(player('timer', { ms: 0 }), denied)
+  const rain = { kind: 'rain', intensity: 0.8, density: 1, size: 1, speed: 1, opacity: 1, color: '#b4cdea', detail: 0.5, variant: true }
+  const storm = {
+    on: true, transition: 2, hideUnexplored: true, seed: 12345,
+    wind: { angle: 150, speed: 0.5 }, tint: { color: '#3a4660', alpha: 0.3 },
+    layers: [rain, { ...rain, kind: 'lightning', color: '#e4ecff' }],
+  }
+  await gm('weather', { weather: storm })
+  const sky = (await player('read')).scene.weather
+  assert.deepEqual(sky.layers.map((l) => l.kind), ['rain', 'lightning'])
+  assert.equal(sky.seed, 12345)
+  await gm('weather', { weather: { ...storm, seed: 999, transition: 5 } })
+  assert.deepEqual([(await player('read')).scene.weather.seed, (await gm('read')).scene.weather.transition], [12345, 5])
+  await gm('weather', { weather: { ...storm, seed: 999 }, reseed: true })
+  assert.equal((await gm('read')).scene.weather.seed, 999)
+  await assert.rejects(player('weather', { weather: storm }), denied)
+  for (const bad of [
+    { layers: [rain, rain] },
+    { layers: Array.from({ length: 5 }, (_, i) => ({ ...rain, kind: ['rain', 'snow', 'fog', 'dust', 'leaves'][i] })) },
+    { layers: [{ ...rain, kind: 'meteor' }] },
+    { layers: [{ ...rain, intensity: 2 }] },
+    { tint: { color: 'red', alpha: 0.2 } },
+    { tint: { color: '#000000', alpha: 0.9 } },
+    { wind: { angle: -1, speed: 0.5 } },
+  ])
+    await assert.rejects(gm('weather', { weather: { ...storm, ...bad } }), { code: 'INVALID_PARAMS' })
+  assert.equal((await other('read')).scene.weather, undefined)
+  const thunders = []
+  const offThunder = gm.stream.on('vtt', (f) => f.signal?.kind === 'thunder' && thunders.push(f.signal))
+  const hears = []
+  const offHear = player.stream.on('vtt', (f) => f.signal?.kind === 'thunder' && hears.push(f.signal))
+  const revision = (await gm('read')).revision
+  const strike = (c, seed) => c.stream.send('vtt', { op: 'signal', kind: 'thunder', board: 'Ruin', x: 800, y: 512, seed, revision })
+  // Only the GM may strike, and only with a valid seed.
+  assert(await strike(gm, 4242))
+  await strike(player, 77).catch(() => {})
+  await strike(gm, 0).catch(() => {})
+  await host.runtime.scheduler.flush()
+  assert.deepEqual(hears.map((s) => s.seed), [4242])
+  assert(thunders.every((s) => s.seed === 4242))
+  offThunder()
+  offHear()
+  const material = await player('asset', {
+    name: 'test',
+    folder: 'A',
+    url: 'https://example.invalid/api/v1/attachment/demo',
+  })
+  assert((await other('read')).catalog.assets.some((a) => a.id === material.id))
+  await assert.rejects(other('deleteAsset', { id: material.id }), denied)
+  await player('spawn', { asset: material.id, x: 400, y: 300 })
+  await assert.rejects(player('deleteAsset', { id: material.id }))
+  assert.equal((await other('read')).scene.pieces.length, 6)
+  await gm('switch', { id: 'Stone' })
+  assert.equal((await player('read')).board.id, 'Stone')
+  assert.equal((await other('read')).board.id, 'Ruin')
+  await gm('switch', { id: 'Ruin' })
+  sessions[1].disconnect()
+  sessions[1].reconnect()
+  const restored = await player('read')
+  assert.equal(restored.scene.weather?.seed, 999)
+  assert.equal((await gm('read')).scene.pieces.length, 7)
+  assert.equal(restored.scene.pieces.length, 6)
+  assert(!restored.scene.pieces.some((t) => t.id === 'p4'))
+  assert(restored.scene.pieces.some((t) => t.asset === material.id))
+  console.log(
+    'Access, fog, light, doors, exploration, initiative, undo, library, isolation and reconnect passed',
+  )
+  const start = performance.now()
+  for (let i = 7; i < 100; i++)
+    await players[i % 12]('spawn', {
+      asset: 'Fighter',
+      x: 32 + (i % 20) * 64,
+      y: 32 + Math.floor(i / 20) * 64,
+    })
+  const ready = performance.now()
+  const batch = await Promise.all(players.map((c) => c('read')))
+  const read = performance.now()
+  assert.equal(batch[0].scene.pieces.length, 100)
+  assert(batch.slice(1).every((v) => v.scene.pieces.length === 99))
+  const tokens = batch[0].scene.pieces.slice(10, 22)
+  const moves = players.map(() => new Set())
+  players.forEach((c, i) => c.stream.on('vtt', f => {
+    if (f.user !== batch[i].uid) for (const item of f.moving || []) moves[i].add(item.id)
+  }))
+  other.stream.on('vtt', f => leaks.push(f))
+  await Promise.all(players.map((c, i) => c('lock', { gesture: `g${i}`, items: [{ id: tokens[i].id }] })))
+  const previews = await Promise.all(players.map((c, i) => c.stream.send('vtt', {
+    op: 'drag', gesture: `g${i}`, board: 'Ruin', revision: batch[i].revision,
+    items: [{ id: tokens[i].id, x: 420 + i * 10, y: 450 }],
+  })))
+  await host.runtime.scheduler.flush()
+  assert(previews.every(Boolean))
+  assert(moves.every(m => m.size === 11))
+  assert.deepEqual(leaks, [])
+  assert.equal((await gm('read')).revision, batch[0].revision)
+  const results = await Promise.allSettled(
+    players.map((c, i) =>
+      c('batch', { gesture: `g${i}`, items: [{ id: tokens[i].id, version: 1, patch: { x: 420 + i * 10, y: 450 } }] }),
+    ),
+  )
+  const failed = results.filter((x) => x.status === 'rejected')
+  assert.equal(failed.length, 0, failed[0]?.reason?.message)
+  const stop = performance.now()
+  const final = await gm('read')
+  tokens.forEach((t, i) => assert.equal(final.scene.pieces.find((p) => p.id === t.id).x, 420 + i * 10))
+  await gm('lighting', { dynamic: true, dark: false })
+  await Promise.all(players.map((c) => c('read')))
+  const illuminated = performance.now()
+  for (let i = 0; i < 3; i++) {
+    const points = Array.from({ length: 320 }, (_, j) => ({ x: 320 + j * 0.51, y: 320 + i + j * 0.37 }))
+    await gm('draw', { mark: { kind: 'brush', points, color: '#aa5555', width: 2 } })
+  }
+  const large = await gm('read')
+  assert.equal(large.scene.pieces.length, 100)
+  assert.equal(large.scene.marks.at(-1).points.length, 320)
+  instance.stopBackend()
+  const restarted = await gm('read')
+  assert.deepEqual(restarted.scene, large.scene)
+  assert.deepEqual(restarted.catalog.folders, { maps: ['遗迹'], assets: ['队伍'] })
+  console.log({
+    clients: players.length,
+    pieces: final.scene.pieces.length,
+    seedMs: Math.round(ready - start),
+    readMs: Math.round(read - ready),
+    concurrentDragMs: Math.round(stop - read),
+    lightingAndReadsMs: Math.round(illuminated - stop),
+    restarted: true,
+  })
+} finally {
+  await host.close()
+}

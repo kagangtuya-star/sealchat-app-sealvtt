@@ -1,0 +1,187 @@
+{
+  "cases": [
+    {
+      "name": "open world board",
+      "client": "alice",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "read" },
+      "capture": { "board": "board.id" }
+    },
+    {
+      "name": "no raw scene access",
+      "client": "bob",
+      "action": "storage.get",
+      "key": "scene:C1:Ruin",
+      "expectErrorCode": "CAPABILITY_DENIED"
+    },
+    {
+      "name": "forged GM rejected",
+      "client": "bob",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "battle", "action": "join", "ids": ["p0"], "board": "Ruin", "gm": true },
+      "expectErrorCode": "PERMISSION_DENIED"
+    },
+    {
+      "name": "player claims token",
+      "client": "bob",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "lock", "board": "Ruin", "items": [{ "id": "p0" }] },
+      "expectEquals": { "ok": true }
+    },
+    {
+      "name": "concurrent drag refused",
+      "client": "alice",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "lock", "board": "Ruin", "items": [{ "id": "p0" }] },
+      "expectErrorCode": "REVISION_CONFLICT"
+    },
+    {
+      "name": "drag commits",
+      "client": "bob",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": {
+        "op": "batch",
+        "board": "Ruin",
+        "items": [{ "id": "p0", "version": 1, "patch": { "x": 400, "y": 500 } }]
+      },
+      "expectEvent": { "client": "alice", "topic": "vtt.changed", "expectSubset": {} }
+    },
+    {
+      "name": "stale edit fails",
+      "client": "alice",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": {
+        "op": "batch",
+        "board": "Ruin",
+        "items": [{ "id": "p0", "version": 1, "patch": { "name": "test" } }]
+      },
+      "expectErrorCode": "REVISION_CONFLICT"
+    },
+    {
+      "name": "join encounter",
+      "client": "alice",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "battle", "board": "Ruin", "action": "join", "ids": ["p0", "p3"] }
+    },
+    {
+      "name": "roll initiative",
+      "client": "alice",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "battle", "board": "Ruin", "action": "roll", "dice": "2d6+2" }
+    },
+    {
+      "name": "GM sets weather",
+      "client": "alice",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": {
+        "op": "weather",
+        "board": "Ruin",
+        "weather": {
+          "on": true,
+          "transition": 3,
+          "hideUnexplored": true,
+          "seed": 4242,
+          "wind": { "angle": 160, "speed": 0.3 },
+          "tint": { "color": "#3a4660", "alpha": 0.3 },
+          "layers": [
+            { "kind": "rain", "intensity": 0.8, "density": 1, "size": 1, "speed": 1, "opacity": 1, "color": "#b4cdea", "detail": 0.5, "variant": true },
+            { "kind": "fog", "intensity": 0.4, "density": 1, "size": 1, "speed": 1, "opacity": 1, "color": "#d9e0e4", "detail": 0.5, "variant": false }
+          ]
+        }
+      },
+      "expectEvent": { "client": "bob", "topic": "vtt.changed", "expectSubset": {} }
+    },
+    {
+      "name": "player sees weather",
+      "client": "bob",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "read" },
+      "expectSubset": { "scene": { "weather": { "on": true, "seed": 4242, "tint": { "alpha": 0.3 } } } }
+    },
+    {
+      "name": "player cannot change weather",
+      "client": "bob",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "weather", "board": "Ruin", "weather": { "on": false, "layers": [] } },
+      "expectErrorCode": "PERMISSION_DENIED"
+    },
+    {
+      "name": "invalid weather rejected",
+      "client": "alice",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": {
+        "op": "weather",
+        "board": "Ruin",
+        "weather": {
+          "on": true,
+          "transition": 3,
+          "hideUnexplored": true,
+          "wind": { "angle": 160, "speed": 0.3 },
+          "tint": { "color": "#3a4660", "alpha": 0.3 },
+          "layers": [
+            { "kind": "meteor", "intensity": 0.8, "density": 1, "size": 1, "speed": 1, "opacity": 1, "color": "#b4cdea", "detail": 0.5 }
+          ]
+        }
+      },
+      "expectErrorCode": "INVALID_PARAMS"
+    },
+    {
+      "name": "GM switches",
+      "client": "alice",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "switch", "id": "Grass" },
+      "expectEquals": { "id": "Grass" }
+    },
+    {
+      "name": "same channel follows",
+      "client": "bob",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "spawn", "board": "Ruin", "asset": "Wizard", "x": 200, "y": 400 },
+      "expectErrorCode": "REVISION_CONFLICT"
+    },
+    {
+      "name": "spectator sees independent board",
+      "client": "carol",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "read" },
+      "expectSubset": { "board": { "id": "Ruin" }, "gm": false, "canEdit": false }
+    },
+    {
+      "name": "spectator cannot claim a token",
+      "client": "carol",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "lock", "board": "Ruin", "items": [{ "id": "p0" }] },
+      "expectErrorCode": "PERMISSION_DENIED"
+    },
+    {
+      "name": "return to combat",
+      "client": "alice",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "switch", "id": "Ruin" }
+    },
+    {
+      "name": "advance restored combat",
+      "client": "alice",
+      "action": "backend.call",
+      "method": "vtt",
+      "params": { "op": "battle", "board": "Ruin", "action": "next" }
+    }
+  ]
+}
