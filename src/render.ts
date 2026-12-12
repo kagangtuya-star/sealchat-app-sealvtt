@@ -471,7 +471,8 @@ function drawPiece(
       [t.hidden ? '隐' : '', t.locked ? '锁' : '', t.mark].filter(Boolean).join(' '),
       1,
     )
-  if (t.label || selected || over.hover === t.id) tag(c, { x: 0, y: y + 12 }, t.label || t.name, 1)
+  tag(c, { x: 0, y: y + 12 }, t.name, 1)
+  if (t.label && t.label !== t.name) tag(c, { x: 0, y: y + 36 }, t.label, 1)
   c.restore()
 }
 // The weather tint eases between targets; the scene redraws only while it is still moving.
