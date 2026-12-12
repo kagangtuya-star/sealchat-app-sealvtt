@@ -211,6 +211,27 @@
       "action": "backend.call",
       "method": "vtt",
       "params": { "op": "battle", "board": "Ruin", "action": "next" }
-    }
+    },
+    {"name": "notebook starts empty", "client": "alice", "action": "backend.call", "method": "notes", "params": {"op": "pull", "doc": "pl"}, "expectSubset": {"rev": 0, "text": "", "reset": true, "canEdit": true}},
+    {"name": "player writes shared page", "client": "bob", "action": "backend.call", "method": "notes", "params": {"op": "push", "doc": "pl", "rev": 0, "edit": ["第一天"], "id": "b1"}, "expectSubset": {"rev": 1, "user": "bob"}, "expectEvent": {"client": "alice", "topic": "vtt.notes", "timeoutMs": 2000, "expectSubset": {"doc": "pl", "rev": 1}}},
+    {"name": "concurrent edit merges without a lock", "client": "alice", "action": "backend.call", "method": "notes", "params": {"op": "push", "doc": "pl", "rev": 0, "edit": ["A·"], "id": "a1"}, "expectSubset": {"rev": 2, "ops": [{"rev": 1, "user": "bob", "op": ["第一天"]}]}},
+    {"name": "merged shared text", "client": "bob", "action": "backend.call", "method": "notes", "params": {"op": "pull", "doc": "pl"}, "expectSubset": {"rev": 2, "text": "A·第一天", "reset": true}},
+    {"name": "incremental pull", "client": "bob", "action": "backend.call", "method": "notes", "params": {"op": "pull", "doc": "pl", "since": 1}, "expectSubset": {"rev": 2, "ops": [{"rev": 2, "user": "alice", "op": ["A·", 3]}]}},
+    {"name": "retried push is acknowledged once", "client": "bob", "action": "backend.call", "method": "notes", "params": {"op": "push", "doc": "pl", "rev": 0, "edit": ["第一天"], "id": "b1"}, "expectSubset": {"rev": 1}},
+    {"name": "edit with wrong base length rejected", "client": "bob", "action": "backend.call", "method": "notes", "params": {"op": "push", "doc": "pl", "rev": 2, "edit": [99, "x"], "id": "b2"}, "expectErrorCode": "INVALID_PARAMS"},
+    {"name": "player cannot read GM page", "client": "bob", "action": "backend.call", "method": "notes", "params": {"op": "pull", "doc": "gm"}, "expectErrorCode": "PERMISSION_DENIED"},
+    {"name": "player cannot write GM page", "client": "bob", "action": "backend.call", "method": "notes", "params": {"op": "push", "doc": "gm", "rev": 0, "edit": ["x"], "id": "b3"}, "expectErrorCode": "PERMISSION_DENIED"},
+    {"name": "GM writes GM page", "client": "alice", "action": "backend.call", "method": "notes", "params": {"op": "push", "doc": "gm", "rev": 0, "edit": ["伏笔：钥匙在井底"], "id": "g1"}, "expectSubset": {"rev": 1}},
+    {"name": "GM signal carries no text", "client": "alice", "action": "backend.call", "method": "notes", "params": {"op": "push", "doc": "gm", "rev": 1, "edit": [8, "。"], "id": "g2"}, "expectSubset": {"rev": 2}, "expectEvent": {"client": "bob", "topic": "vtt.notes", "timeoutMs": 2000, "expectEquals": {"doc": "gm", "rev": 2}}},
+    {"name": "private page written", "client": "alice", "action": "backend.call", "method": "notes", "params": {"op": "push", "doc": "me", "rev": 0, "edit": ["alice 的私密笔记"], "id": "m1"}, "expectSubset": {"rev": 1}},
+    {"name": "private pages are per user", "client": "bob", "action": "backend.call", "method": "notes", "params": {"op": "pull", "doc": "me"}, "expectSubset": {"rev": 0, "text": "", "canEdit": true}},
+    {"name": "no raw note storage access", "client": "bob", "action": "storage.get", "key": "note:C1:gm", "expectErrorCode": "CAPABILITY_DENIED"},
+    {"name": "spectator reads own channel page", "client": "carol", "action": "backend.call", "method": "notes", "params": {"op": "pull", "doc": "pl"}, "expectSubset": {"rev": 0, "text": "", "canEdit": false}},
+    {"name": "spectator cannot write shared page", "client": "carol", "action": "backend.call", "method": "notes", "params": {"op": "push", "doc": "pl", "rev": 0, "edit": ["x"], "id": "c1"}, "expectErrorCode": "PERMISSION_DENIED"},
+    {"name": "spectator keeps a private page", "client": "carol", "action": "backend.call", "method": "notes", "params": {"op": "push", "doc": "me", "rev": 0, "edit": ["观战记录"], "id": "c2"}, "expectSubset": {"rev": 1}},
+    {"name": "appearance saved per user", "client": "bob", "action": "backend.call", "method": "notes", "params": {"op": "savePrefs", "prefs": {"bg": "#fdf6e3", "color": "#333333", "opacity": 0.6, "size": 15, "width": 420, "open": true}}, "expectSubset": {"prefs": {"bg": "#fdf6e3", "opacity": 0.6}}},
+    {"name": "appearance restored", "client": "bob", "action": "backend.call", "method": "notes", "params": {"op": "prefs"}, "expectSubset": {"prefs": {"bg": "#fdf6e3", "color": "#333333", "opacity": 0.6, "open": true}}},
+    {"name": "other users keep defaults", "client": "alice", "action": "backend.call", "method": "notes", "params": {"op": "prefs"}, "expectSubset": {"gm": true, "prefs": {"bg": "#171d1c", "open": false}}},
+    {"name": "invalid appearance rejected", "client": "bob", "action": "backend.call", "method": "notes", "params": {"op": "savePrefs", "prefs": {"bg": "red", "color": "#333333", "opacity": 5, "size": 15, "width": 420, "open": true}}, "expectErrorCode": "INVALID_PARAMS"}
   ]
 }
