@@ -2,7 +2,10 @@
 import { onBeforeUnmount, onMounted, ref, computed, reactive, watch } from 'vue'
 import { connection } from './connection'
 import { interaction, tools, choices } from './interaction'
-import { libraryDrag, url } from './assets'
+import { url } from './assets'
+import { snap } from './render'
+import DeploymentPreview from './DeploymentPreview.vue'
+import type { Deployment, Formation, Numbering } from './deployment'
 import { getDurationHMS, getHMSDuration } from './legacy/helpers/timer'
 import Icon from './Icon.vue'
 import Library from './Library.vue'
@@ -98,10 +101,32 @@ function gather() {
   signal('focus', world(center()))
   tell('已召集频道成员')
 }
-function addToken(asset: string | string[]) {
-  void spawn(asset)
+const numbering = ref<Numbering>('off')
+const formation = ref<Formation>('matrix')
+const deployment = ref<Deployment>()
+let dragging: Pick<Deployment, 'ids' | 'folderId'> | undefined
+function endDrag() {
+  dragging = undefined
+  if (deployment.value?.hover) deployment.value = undefined
+}
+function startDrag(ids: string[], folderId?: string) {
+  dragging = { ids, folderId }
+}
+function addToken(ids: string[], folderId?: string, anchor = world(center()), free = false) {
+  const s = state.value
+  if (!s?.canEdit || s.preview) return
+  if (ids.length > 24) return tell('一次最多放置 24 枚，请减少选择')
+  if (folderId || ids.length > 1) {
+    deployment.value = { ids, folderId, anchor, free, hover: false }
+  } else if (ids.length) {
+    const pos = free ? anchor : snap(anchor, s.scene.grid)
+    void spawn([{ asset: ids[0], x: Math.max(0, Math.min(pos.x, s.board.width)),
+      y: Math.max(0, Math.min(pos.y, s.board.height)) }], numbering.value)
+  }
   panel.value = ''
 }
+watch(() => [state.value?.board.id, state.value?.uid, state.value?.preview, state.value?.canEdit].join(':'),
+  () => { endDrag(); deployment.value = undefined })
 function join() {
   menu.value = undefined
   void update({ op: 'battle', action: 'join', ids: selected.value.map((t) => t.id) })
@@ -123,20 +148,15 @@ function danger(op: string) {
     confirm.value = ''
   } else confirm.value = op
 }
+function dragOver(e: DragEvent) {
+  if (!dragging || (!dragging.folderId && dragging.ids.length < 2)) return
+  deployment.value = { ...dragging, anchor: world({ x: e.clientX, y: e.clientY }), free: e.ctrlKey || e.metaKey, hover: true }
+}
 function drop(e: DragEvent) {
-  // The library sends every selected piece as JSON; plain text carries a single id.
-  let ids: string[] = []
-  try {
-    ids = JSON.parse(e.dataTransfer?.getData(libraryDrag) || '[]')
-  } catch {}
-  const single = e.dataTransfer?.getData('text/plain')
-  if (!ids.length && single) ids = [single]
-  const s = state.value
-  ids = ids.filter((id) => s?.catalog.assets.some((a) => a.id === id))
-  if (ids.length && s?.canEdit && !s.preview) {
-    void spawn(ids.length > 1 ? ids : ids[0], world({ x: e.clientX, y: e.clientY }))
-    panel.value = ''
-  }
+  const data = dragging
+  dragging = undefined
+  if (data) addToken(data.ids, data.folderId, world({ x: e.clientX, y: e.clientY }), e.ctrlKey || e.metaKey)
+  if (deployment.value?.hover) deployment.value = undefined
 }
 function options(sub: string) {
   choose(tool.value, sub)
@@ -250,7 +270,8 @@ onBeforeUnmount(api.stop)
       @pointercancel="cancelPointer"
       @dblclick="dbl"
       @wheel.prevent="zoom(Math.exp(-$event.deltaY * 0.0015), { x: $event.clientX, y: $event.clientY })"
-      @dragover.prevent
+      @dragover.prevent="dragOver"
+      @dragleave="deployment?.hover && (deployment = undefined)"
       @drop.prevent="drop"
     />
     <canvas v-show="state" ref="weatherCanvas" class="weather" aria-hidden="true" />
@@ -604,10 +625,17 @@ onBeforeUnmount(api.stop)
           v-if="['maps', 'assets', 'favorites'].includes(panel)"
           :api="api"
           :tab="panel"
+          :numbering="numbering"
+          @numbering="numbering = $event"
+          @drag-tokens="startDrag"
+          @end-drag="endDrag"
           @tab="panel = $event"
           @close="panel = ''"
           @spawn="addToken"
       /></Transition>
+      <DeploymentPreview v-if="deployment" :request="deployment" :state="state" :cam="cam"
+        :initial="formation" :spawn="spawn" :numbering="numbering" :world="world" :zoom="zoom"
+        @placed="formation = $event; deployment = undefined" @cancel="deployment = undefined" />
       <Notebook :api="api" :gm="state.gm" :uid="state.uid" @offset="notesOffset = $event" />
       <div v-if="message" class="status float" role="status">{{ message }}</div>
     </template>

@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type Ref } from 'vue'
 import type { connection } from './connection'
+import type { Numbering, Placement } from './deployment'
 import { effectiveMarks, hitDrawing, pieceLayout, render, snap, type Overlay } from './render'
 import { corners, markHandle, transformMark } from './markGeometry'
 import {
@@ -207,24 +208,14 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     menu.value = undefined
     return update({ op: 'batch', items: pieces.map(({ id, version }) => ({ id, version })), [action]: true })
   }
-  async function spawn(asset: string | string[], p = world(center())) {
-    const assets = Array.isArray(asset) ? asset.slice(0, 24) : [asset]
-    // Several pieces are laid out one cell apart in a near-square block around the point.
-    const step = grid.value.type === 'none' ? 64 : grid.value.size
-    const cols = Math.ceil(Math.sqrt(assets.length)),
-      rows = Math.ceil(assets.length / cols)
-    const items = assets.map((id, i) => ({
-      asset: id,
-      ...bounded(snap({
-        x: p.x + ((i % cols) - (cols - 1) / 2) * step,
-        y: p.y + (Math.floor(i / cols) - (rows - 1) / 2) * step,
-      }, grid.value)),
-    }))
-    const r = await update(Array.isArray(asset) ? { op: 'spawn', items } : { op: 'spawn', ...items[0] })
-    if (r) {
-      over.selected = Array.isArray(r.id) ? r.id : [r.id]
+  async function spawn(items: Placement[], numbering: Numbering) {
+    const { board, catalogRevision } = state.value!
+    const r = await update({ op: 'spawn', items, numbering, catalogRevision })
+    if (r && state.value?.board.id === board.id) {
+      over.selected = r.id
       choose('select')
     }
+    return !!r
   }
   function inspect(t = selected.value[0]) {
     menu.value = undefined
