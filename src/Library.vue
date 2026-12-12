@@ -1,0 +1,720 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { libraryDrag, thumb } from './assets'
+import { defaultGrid, type Asset } from './model'
+import type { connection } from './connection'
+import Icon from './Icon.vue'
+import LibraryForm from './LibraryForm.vue'
+import { selection } from './librarySelection'
+const props = defineProps<{ api: ReturnType<typeof connection>; tab: string }>()
+const emit = defineEmits<{ close: []; spawn: [asset: string | string[]]; tab: [tab: string] }>()
+const { state, update, upload } = props.api
+type FormKind = 'move' | 'rename' | 'grid' | 'delete'
+type Skip = { id: string; code: string }
+type Result = { done: string[]; created: string[]; skipped: Skip[] }
+type Action = { key: string; icon: string; label: string; n: number; danger?: boolean; run: () => void }
+const query = ref(''),
+  folder = ref(''),
+  progress = ref(''),
+  report = ref(''),
+  tone = ref<'error' | 'warn' | 'ok'>('error'),
+  dragging = ref(false),
+  folderEdit = ref<'' | 'new' | 'rename'>(''),
+  folderName = ref(''),
+  form = ref<FormKind | ''>(''),
+  formIds = ref<string[]>([]),
+  renaming = ref(''),
+  renameValue = ref(''),
+  dropFolder = ref<string>(),
+  menu = ref<{ x: number; y: number; ids: string[] }>(),
+  marquee = ref<{ left: number; top: number; width: number; height: number }>(),
+  folderInput = ref<HTMLInputElement>(),
+  gallery = ref<HTMLElement>(),
+  input = ref<HTMLInputElement>()
+const touch = matchMedia('(pointer: coarse)').matches
+const maps = computed(() => props.tab === 'maps')
+const library = computed(() => (maps.value ? 'maps' : 'assets'))
+const entries = computed<Asset[]>(() => (maps.value ? state.value!.catalog.maps : state.value!.catalog.assets))
+const writable = computed(() => !!state.value?.canEdit && !state.value.preview && (!maps.value || state.value.libraryManager))
+const manageable = (a: Asset) => writable.value && (state.value!.libraryManager || a.owner === state.value!.uid)
+const deletable = (a: Asset) => manageable(a) && !!a.owner
+const tabEntries = computed(() =>
+  props.tab === 'favorites' ? entries.value.filter((a) => state.value!.favorites.includes(a.id)) : entries.value,
+)
+const folders = computed(() =>
+  Array.from(new Set([...(state.value!.catalog.folders?.[library.value] || []), ...entries.value.map((a) => a.folder)])),
+)
+const folderList = computed(() =>
+  folders.value
+    .map((name) => ({ name, count: tabEntries.value.filter((a) => a.folder === name).length }))
+    .filter((f) => props.tab !== 'favorites' || f.count),
+)
+const filtered = computed(() =>
+  tabEntries.value.filter(
+    (a) =>
+      (!folder.value || a.folder === folder.value) &&
+      (!query.value || a.name.toLowerCase().includes(query.value.toLowerCase())),
+  ),
+)
+const {
+  ids: picked,
+  mode: selectMode,
+  items: pickedItems,
+  active: selecting,
+  has,
+  set: pick,
+  only,
+  toggle,
+  range,
+  all,
+  clear,
+} = selection(filtered)
+function toggleMode() {
+  if (selecting.value) clear()
+  else selectMode.value = true
+}
+const folderTools = computed(() => writable.value && props.tab !== 'favorites')
+const inFolder = computed(() => entries.value.filter((a) => a.folder === folder.value))
+const canRenameFolder = computed(
+  () => folderTools.value && !!folder.value && inFolder.value.every((a) => state.value!.libraryManager || a.owner === state.value!.uid),
+)
+const canDeleteFolder = computed(
+  () => folderTools.value && !!folder.value && !inFolder.value.length &&
+    !!state.value!.catalog.folders?.[library.value]?.includes(folder.value),
+)
+const byIds = (ids: string[]) => entries.value.filter((a) => ids.includes(a.id))
+const formItems = computed(() => byIds(formIds.value).filter(form.value === 'delete' ? deletable : manageable))
+watch(
+  () => props.tab,
+  () => {
+    folder.value = query.value = report.value = renaming.value = form.value = folderEdit.value = ''
+    dragging.value = false
+    menu.value = undefined
+    clear()
+  },
+)
+watch(folders, (list) => {
+  if (folder.value && !list.includes(folder.value)) folder.value = ''
+})
+let noticeTimer = 0
+function notify(text: string, kind: 'error' | 'warn' | 'ok') {
+  report.value = text
+  tone.value = kind
+  clearTimeout(noticeTimer)
+  if (kind === 'ok') noticeTimer = window.setTimeout(() => (report.value = ''), 4000)
+}
+onBeforeUnmount(() => {
+  clearTimeout(noticeTimer)
+  clearTimeout(press)
+  window.removeEventListener('pointerdown', outside, true)
+})
+const reasons: Record<string, string> = {
+  IN_USE: '正被场景使用',
+  BUILTIN: '内置',
+  PERMISSION_DENIED: '无权限',
+  NOT_FOUND: '已不存在',
+}
+function summarize(verb: string, done: number, skipped: Skip[], names: Map<string, string>) {
+  let text = `已${verb} ${done} 项`
+  if (skipped.length) {
+    const groups = new Map<string, string[]>()
+    for (const s of skipped) groups.set(s.code, [...(groups.get(s.code) || []), names.get(s.id) || s.id])
+    text += `；跳过 ${skipped.length} 项：` + Array.from(groups, ([code, list]) =>
+      `${reasons[code] || code}（${list.slice(0, 3).join('、')}${list.length > 3 ? ' 等' : ''}）`).join('，')
+  }
+  notify(text, skipped.length ? 'warn' : 'ok')
+}
+// One request per 200 ids; the server commits each request as a whole.
+async function batch(action: string, ids: string[], extra: Record<string, unknown> = {}) {
+  const total: Result = { done: [], created: [], skipped: [] }
+  for (let i = 0; i < ids.length; i += 200) {
+    const r: Result | undefined = await update({
+      op: 'library', library: library.value, action, ids: ids.slice(i, i + 200), ...extra,
+    })
+    if (!r) return i ? total : undefined
+    total.done.push(...r.done)
+    total.created.push(...r.created)
+    total.skipped.push(...r.skipped)
+  }
+  return total
+}
+async function switchTo(id: string) {
+  if (await update({ op: 'switch', id })) emit('close')
+}
+function place(items: Asset[]) {
+  if (items.length > 24) notify(`一次最多放置 24 枚，已放置前 24 枚`, 'warn')
+  emit('spawn', items.length === 1 ? items[0].id : items.slice(0, 24).map((a) => a.id))
+}
+function favorite(items: Asset[], value: boolean) {
+  void update({ op: 'favorite', ids: items.map((a) => a.id), value })
+}
+async function copy(items: Asset[]) {
+  const r = await batch('copy', items.map((a) => a.id))
+  if (!r?.created.length) return
+  const made = byIds(r.created)
+  notify(`已复制 ${r.created.length} 项${props.tab === 'favorites' ? '到棋子库' : ''}`, 'ok')
+  if (props.tab === 'favorites') return
+  if (made.some((a) => !filtered.value.includes(a))) {
+    const places = new Set(made.map((a) => a.folder))
+    folder.value = places.size === 1 ? made[0].folder : ''
+    query.value = ''
+    await nextTick()
+  }
+  // A single copy goes straight to naming; several stay selected for the next batch step.
+  if (made.length === 1) startRename(made[0])
+  else pick(r.created)
+}
+function startRename(a: Asset) {
+  menu.value = undefined
+  renaming.value = a.id
+  renameValue.value = a.name
+  nextTick(() => {
+    const el = gallery.value?.querySelector<HTMLInputElement>(`article[data-id="${a.id}"] .rename input`)
+    el?.focus()
+    el?.select()
+  })
+}
+async function saveRename(a: Asset) {
+  if (renaming.value !== a.id) return
+  renaming.value = ''
+  const name = renameValue.value.trim()
+  if (name && name !== a.name) await batch('rename', [a.id], { names: { [a.id]: name } })
+}
+function openForm(kind: FormKind, items: Asset[]) {
+  menu.value = undefined
+  folderEdit.value = ''
+  formIds.value = items.map((a) => a.id)
+  form.value = kind
+}
+const verbs: Record<FormKind, string> = { move: '移动', rename: '重命名', grid: '更新网格', delete: '删除' }
+async function submitForm(payload: Record<string, unknown>) {
+  const kind = form.value as FormKind
+  const all = byIds(formIds.value)
+  const allowed = formItems.value
+  const names = new Map(all.map((a) => [a.id, a.name]))
+  const local: Skip[] = all
+    .filter((a) => !allowed.includes(a))
+    .map((a) => ({ id: a.id, code: kind === 'delete' && !a.owner ? 'BUILTIN' : 'PERMISSION_DENIED' }))
+  const r = await batch(kind, allowed.map((a) => a.id), payload)
+  if (!r) return
+  form.value = ''
+  summarize(verbs[kind], r.done.length, [...local, ...r.skipped], names)
+}
+function actionsFor(items: Asset[]): Action[] {
+  const s = state.value!
+  const n = items.length
+  if (!n) return []
+  const list: Action[] = []
+  if (maps.value) {
+    if (n === 1)
+      list.push({ key: 'open', icon: 'map', label: '切换到此地图', n: s.board.id === items[0].id ? 0 : 1,
+        run: () => switchTo(items[0].id) })
+  } else {
+    list.push({ key: 'place', icon: 'map-pin', label: n > 1 ? '放置到地图' : '放置', n: s.canEdit && !s.preview ? n : 0,
+      run: () => place(items) })
+    const starred = items.every((a) => s.favorites.includes(a.id))
+    list.push({ key: 'favorite', icon: starred ? 'star-off' : 'star', label: starred ? '取消收藏' : '收藏',
+      n: s.canEdit ? n : 0, run: () => favorite(items, !starred) })
+  }
+  list.push({ key: 'copy', icon: 'copy', label: '复制', n: writable.value ? n : 0, run: () => copy(items) })
+  const own = items.filter(manageable).length
+  list.push({ key: 'rename', icon: 'pencil', label: n > 1 ? '批量重命名' : '重命名', n: own,
+    run: () => (n > 1 ? openForm('rename', items) : startRename(items[0])) })
+  list.push({ key: 'move', icon: 'folder-input', label: '移动到…', n: own, run: () => openForm('move', items) })
+  if (maps.value) list.push({ key: 'grid', icon: 'grid-3x3', label: '网格模板', n: own, run: () => openForm('grid', items) })
+  list.push({ key: 'delete', icon: 'trash-2', label: '删除', n: items.filter(deletable).length, danger: true,
+    run: () => openForm('delete', items) })
+  return list
+}
+const barActions = computed(() => actionsFor(pickedItems.value))
+const menuActions = computed(() => (menu.value ? actionsFor(byIds(menu.value.ids)) : []))
+function hint(a: Action, n: number) {
+  return a.n && a.n < n ? `${a.label}（可操作 ${a.n}/${n}）` : a.label
+}
+function run(key: string) {
+  const a = barActions.value.find((x) => x.key === key)
+  if (a?.n) a.run()
+}
+// Pointer handling: click opens, modifiers or selection mode pick, long press starts picking on touch.
+let press = 0,
+  suppress = false,
+  lastPointer = ''
+function pressStart(a: Asset, e: PointerEvent) {
+  lastPointer = e.pointerType
+  clearTimeout(press)
+  if (e.pointerType !== 'touch' || !state.value?.canEdit) return
+  press = window.setTimeout(() => {
+    selectMode.value = true
+    if (!has(a.id)) toggle(a.id)
+    suppress = true
+    navigator.vibrate?.(12)
+  }, 480)
+}
+const pressEnd = () => clearTimeout(press)
+function click(a: Asset, e: MouseEvent) {
+  if (suppress) {
+    suppress = false
+    return
+  }
+  if (renaming.value === a.id) return
+  if (e.shiftKey) return range(a.id, e.ctrlKey || e.metaKey)
+  if (e.ctrlKey || e.metaKey || selecting.value) return toggle(a.id)
+  if (maps.value) {
+    if (state.value!.board.id !== a.id) void switchTo(a.id)
+  } else emit('spawn', a.id)
+}
+function openMenu(x: number, y: number, ids: string[]) {
+  menu.value = {
+    x: Math.max(4, Math.min(x, innerWidth - 196)),
+    y: Math.max(4, Math.min(y, innerHeight - 300)),
+    ids,
+  }
+  window.addEventListener('pointerdown', outside, true)
+}
+function closeMenu() {
+  menu.value = undefined
+  window.removeEventListener('pointerdown', outside, true)
+}
+function outside(e: PointerEvent) {
+  if (!(e.target as Element).closest?.('.library-menu')) closeMenu()
+}
+// The menu acts on the whole selection when opened on a selected tile, otherwise on that tile alone.
+function context(a: Asset, e: MouseEvent) {
+  if (lastPointer === 'touch') return
+  openMenu(e.clientX, e.clientY, has(a.id) ? [...picked.value] : [a.id])
+}
+function more(a: Asset, e: MouseEvent) {
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  openMenu(r.left, r.bottom + 4, has(a.id) ? [...picked.value] : [a.id])
+}
+function menuRun(a: Action) {
+  closeMenu()
+  a.run()
+}
+function marqueeStart(e: PointerEvent) {
+  if (e.button !== 0 || e.pointerType === 'touch' || (e.target as Element).closest('article')) return
+  const g = gallery.value!
+  const box = g.getBoundingClientRect()
+  const add = e.ctrlKey || e.metaKey || e.shiftKey
+  const base = add ? [...picked.value] : []
+  const x0 = e.clientX,
+    y0 = e.clientY
+  const tiles = Array.from(g.querySelectorAll<HTMLElement>('article[data-id]'))
+  let moved = false
+  const move = (ev: PointerEvent) => {
+    if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return
+    moved = true
+    const l = Math.min(x0, ev.clientX),
+      t = Math.min(y0, ev.clientY),
+      r = Math.max(x0, ev.clientX),
+      b = Math.max(y0, ev.clientY)
+    marquee.value = { left: l - box.left + g.scrollLeft, top: t - box.top + g.scrollTop, width: r - l, height: b - t }
+    const hit = tiles.filter((el) => {
+      const q = el.getBoundingClientRect()
+      return q.left < r && q.right > l && q.top < b && q.bottom > t
+    })
+    pick([...base, ...hit.map((el) => el.dataset.id!)])
+  }
+  const up = () => {
+    window.removeEventListener('pointermove', move)
+    window.removeEventListener('pointerup', up)
+    window.removeEventListener('pointercancel', up)
+    marquee.value = undefined
+    if (!moved && !add) pick([])
+  }
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', up)
+  window.addEventListener('pointercancel', up)
+}
+const draggable = (a: Asset) => !touch && renaming.value !== a.id && (!maps.value || manageable(a))
+function drag(a: Asset, e: DragEvent) {
+  const ids = has(a.id) ? [...picked.value] : [a.id]
+  e.dataTransfer?.setData('text/plain', a.id)
+  e.dataTransfer?.setData(libraryDrag, JSON.stringify(ids))
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copyMove'
+}
+function folderOver(e: DragEvent, name: string) {
+  if (!writable.value || !e.dataTransfer?.types.includes(libraryDrag)) return
+  e.preventDefault()
+  dropFolder.value = name
+}
+async function dropOn(e: DragEvent, name: string) {
+  dropFolder.value = undefined
+  let ids: string[] = []
+  try {
+    ids = JSON.parse(e.dataTransfer?.getData(libraryDrag) || '[]')
+  } catch {}
+  const items = byIds(ids).filter((a) => a.folder !== name)
+  if (!items.length) return
+  formIds.value = []
+  const allowed = items.filter(manageable)
+  const names = new Map(items.map((a) => [a.id, a.name]))
+  const local = items.filter((a) => !allowed.includes(a)).map((a) => ({ id: a.id, code: 'PERMISSION_DENIED' }))
+  const r = allowed.length ? await batch('move', allowed.map((a) => a.id), { folder: name }) : undefined
+  summarize('移动', r?.done.length || 0, [...local, ...(r?.skipped || [])], names)
+}
+function key(e: KeyboardEvent) {
+  if ((e.target as HTMLElement).closest('input, select, textarea')) return
+  const mod = e.ctrlKey || e.metaKey
+  if (mod && e.key.toLowerCase() === 'a') {
+    if (state.value?.canEdit) all()
+  } else if (e.key === 'Escape') {
+    if (menu.value) closeMenu()
+    else if (form.value) form.value = ''
+    else if (selecting.value) clear()
+    else return
+  } else if (e.key === 'Delete' || e.key === 'Backspace') {
+    if (picked.value.length) run('delete')
+  } else if (e.key === 'F2') {
+    run('rename')
+  } else return
+  e.preventDefault()
+  e.stopPropagation()
+}
+async function add(files?: FileList | null) {
+  dragging.value = false
+  if (!input.value || !files?.length || progress.value || !writable.value) return
+  const map = maps.value
+  const destination = folder.value || '我的上传'
+  const queue = Array.from(files)
+  const failed: string[] = []
+  const owner = state.value!.uid
+  input.value.value = report.value = ''
+  try {
+    for (const [i, file] of queue.entries()) {
+      if (!writable.value || state.value?.uid !== owner) return
+      progress.value = `${i + 1}/${queue.length}`
+      try {
+        if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) throw Error('不支持的图片格式')
+        const bitmap = await createImageBitmap(file)
+        const { width, height } = bitmap
+        bitmap.close()
+        if (map && (Math.min(width, height) < 64 || Math.max(width, height) > 16384))
+          throw Error('地图边长需在 64 到 16384 像素之间')
+        const result = await upload(file)
+        if (!writable.value || state.value?.uid !== owner) return
+        const item = await props.api.call({
+          op: map ? 'map' : 'asset', url: result.url,
+          name: (file.name.replace(/\.[^.]+$/, '').trim() || file.name).slice(0, 64),
+          folder: destination, width, height, grid: defaultGrid,
+        })
+        if (map && queue.length === 1) await switchTo(item.id)
+      } catch (e: any) {
+        failed.push(`${file.name}：${e.message || e}`)
+      }
+    }
+    if (failed.length) {
+      const text = `${failed.length}/${queue.length} 上传失败，${failed[0]}`
+      if (input.value) notify(text, 'error')
+      else props.api.tell(text)
+    }
+  } finally {
+    progress.value = ''
+    await props.api.refresh()
+  }
+}
+function editFolder(kind: 'new' | 'rename') {
+  form.value = ''
+  folderEdit.value = kind
+  folderName.value = kind === 'rename' ? folder.value : ''
+  nextTick(() => folderInput.value?.focus())
+}
+async function saveFolder() {
+  const value = folderName.value.trim()
+  if (!value) return
+  const r = folderEdit.value === 'rename'
+    ? value === folder.value || (await update({ op: 'renameFolder', library: library.value, from: folder.value, to: value }))
+    : await update({ op: 'createFolder', library: library.value, name: value })
+  if (r) {
+    folder.value = value
+    query.value = folderEdit.value = ''
+  }
+}
+async function deleteFolder() {
+  if (await update({ op: 'deleteFolder', library: library.value, name: folder.value })) folder.value = ''
+}
+</script>
+<template>
+  <section v-if="state" class="float library" :class="{ dragging }" @keydown="key"
+    @dragover.prevent="dragging = !!writable && !!$event.dataTransfer?.types.includes('Files')"
+    @dragleave="!($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node) && (dragging = false)"
+    @drop.prevent.stop="add($event.dataTransfer?.files)">
+    <div class="row">
+      <button v-if="state.gm" :disabled="!!progress" :class="{ active: maps }" @click="emit('tab', 'maps')">
+        <Icon name="map" />地图
+      </button>
+      <button :disabled="!!progress" :class="{ active: tab === 'assets' }" @click="emit('tab', 'assets')">
+        <Icon name="users" />棋子
+      </button>
+      <button :disabled="!!progress" :class="{ active: tab === 'favorites' }" @click="emit('tab', 'favorites')">
+        <Icon name="star" />收藏
+      </button>
+      <span class="grow" />
+      <button v-if="state.canEdit" :class="{ active: selecting }" :aria-pressed="selecting"
+        title="多选：Ctrl/Cmd 点选、Shift 连选、拖动框选" @click="toggleMode">
+        <Icon name="square-check" />多选
+      </button>
+      <input
+        type="file"
+        hidden
+        ref="input"
+        accept="image/png,image/webp,image/jpeg,image/gif"
+        multiple
+        @change="add(input?.files)"
+      />
+      <button v-if="writable" :disabled="!!progress" class="primary" title="上传图片" @click="input?.click()">
+        <Icon name="upload" />{{ progress || '上传' }}
+      </button>
+      <button title="关闭素材库" @click="emit('close')"><Icon name="x" /></button>
+    </div>
+    <div class="row">
+      <Icon name="search" /><input v-model="query" placeholder="搜索" aria-label="搜索素材" />
+      <select v-model="folder" class="narrow" aria-label="素材文件夹" :disabled="!!progress">
+        <option value="">全部文件夹</option>
+        <option v-for="f in folderList" :key="f.name" :value="f.name">{{ f.name }}</option>
+      </select>
+      <template v-if="folderTools">
+        <button class="narrow" title="新建文件夹" :disabled="!!progress" @click="editFolder('new')"><Icon name="folder-plus" /></button>
+        <button v-if="canRenameFolder" class="narrow" title="重命名文件夹" @click="editFolder('rename')"><Icon name="folder-pen" /></button>
+      </template>
+    </div>
+    <form v-if="folderEdit" class="row" @submit.prevent="saveFolder" @keydown.esc.stop.prevent="folderEdit = ''">
+      <input ref="folderInput" v-model="folderName" aria-label="文件夹名称" placeholder="文件夹名称" maxlength="32" required />
+      <button class="primary" :disabled="!folderName.trim()">{{ folderEdit === 'new' ? '创建' : '重命名' }}</button>
+      <button type="button" @click="folderEdit = ''">取消</button>
+    </form>
+    <div v-if="report" class="row upload-report" :class="tone === 'ok' ? 'ok' : 'danger'" role="status">
+      <span>{{ report }}</span>
+      <button title="关闭提示" @click="report = ''"><Icon name="x" /></button>
+    </div>
+    <LibraryForm v-if="form" :key="form + formIds.join()" :kind="form" :items="formItems"
+      :skipped="formIds.length - formItems.length" :folders="folders" :folder="folder" :maps="maps"
+      @cancel="form = ''" @submit="submitForm" />
+    <div class="library-body">
+      <nav class="folders" aria-label="文件夹">
+        <button :class="{ active: !folder, target: dropFolder === '' }" @click="folder = ''">
+          <span class="grow">全部</span><small>{{ tabEntries.length }}</small>
+        </button>
+        <button v-for="f in folderList" :key="f.name" :title="f.name"
+          :class="{ active: folder === f.name, target: dropFolder === f.name }"
+          @click="folder = f.name" @dragover="folderOver($event, f.name)"
+          @dragleave="dropFolder === f.name && (dropFolder = undefined)" @drop.prevent.stop="dropOn($event, f.name)">
+          <Icon name="folder" :size="14" /><span class="grow">{{ f.name }}</span><small>{{ f.count }}</small>
+        </button>
+        <div v-if="folderTools" class="row folder-tools">
+          <button title="新建文件夹" :disabled="!!progress" @click="editFolder('new')"><Icon name="folder-plus" :size="15" /></button>
+          <button title="重命名文件夹" :disabled="!canRenameFolder" @click="editFolder('rename')"><Icon name="folder-pen" :size="15" /></button>
+          <button title="删除空文件夹" class="danger" :disabled="!canDeleteFolder" @click="deleteFolder">
+            <Icon name="trash-2" :size="15" />
+          </button>
+        </div>
+      </nav>
+      <div ref="gallery" class="gallery" :class="{ selecting }" @pointerdown="marqueeStart">
+        <article v-for="a in filtered" :key="a.id" :data-id="a.id" :class="{ picked: has(a.id) }">
+          <button v-if="state.canEdit" type="button" class="check" :aria-pressed="has(a.id)"
+            :title="has(a.id) ? '取消选择' : '选择'" @click="toggle(a.id)">
+            <Icon :name="has(a.id) ? 'square-check' : 'square'" :size="16" />
+          </button>
+          <button
+            class="tile"
+            :class="{ current: maps && state.board.id === a.id }"
+            :draggable="draggable(a)"
+            @dragstart="drag(a, $event)"
+            @click="click(a, $event)"
+            @contextmenu.prevent="context(a, $event)"
+            @pointerdown="pressStart(a, $event)"
+            @pointerup="pressEnd"
+            @pointercancel="pressEnd"
+            @pointerleave="pressEnd"
+          >
+            <img :src="thumb(a)" :class="{ land: maps }" :alt="a.name" draggable="false" loading="lazy" decoding="async" />
+            <span v-if="renaming !== a.id">{{ a.name }}</span>
+          </button>
+          <form v-if="renaming === a.id" class="rename" @submit.prevent="saveRename(a)"
+            @keydown.esc.stop.prevent="renaming = ''">
+            <input v-model="renameValue" maxlength="64" required aria-label="名称" @blur="saveRename(a)" />
+          </form>
+          <div class="row mini">
+            <button
+              v-if="!maps"
+              title="收藏"
+              :class="{ gold: state.favorites.includes(a.id) }"
+              @click="update({ op: 'favorite', id: a.id })"
+            >
+              <Icon name="star" :size="14" />
+            </button>
+            <button v-if="writable" title="复制" @click="copy([a])"><Icon name="copy" :size="14" /></button>
+            <button v-if="state.canEdit" title="更多操作" @click="more(a, $event)"><Icon name="ellipsis-vertical" :size="14" /></button>
+          </div>
+        </article>
+        <div v-if="marquee" class="marquee" :style="{
+          left: marquee.left + 'px', top: marquee.top + 'px', width: marquee.width + 'px', height: marquee.height + 'px',
+        }" />
+        <span v-if="!filtered.length" class="muted">暂无素材</span>
+      </div>
+    </div>
+    <div v-if="selecting" class="row selection-bar">
+      <strong>已选 {{ picked.length }}</strong>
+      <button title="全选当前列表 (Ctrl/Cmd+A)" @click="all">全选</button>
+      <span v-if="!picked.length" class="muted grow">点击卡片选择，Shift 连选，拖动空白处框选</span>
+      <span v-else class="grow" />
+      <button v-for="act in barActions" :key="act.key" :disabled="!act.n" :class="{ danger: act.danger }"
+        :title="hint(act, picked.length)" @click="act.run()">
+        <Icon :name="act.icon" :size="15" /><span class="label">{{ act.label }}</span>
+      </button>
+      <button title="取消选择 (Esc)" @click="clear"><Icon name="x" /></button>
+    </div>
+    <Teleport to="body">
+      <div v-if="menu" class="float library-menu" role="menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
+        @keydown.esc.stop="closeMenu" @contextmenu.prevent>
+        <small v-if="menu.ids.length > 1">{{ menu.ids.length }} 项</small>
+        <button v-for="act in menuActions" :key="act.key" role="menuitem" :disabled="!act.n"
+          :class="{ danger: act.danger }" :title="hint(act, menu.ids.length)" @click="menuRun(act)">
+          <Icon :name="act.icon" :size="15" /><span class="grow">{{ act.label }}</span>
+          <small v-if="act.n && act.n < menu.ids.length">{{ act.n }}/{{ menu.ids.length }}</small>
+        </button>
+      </div>
+    </Teleport>
+  </section>
+</template>
+<style scoped>
+.library {
+  max-height: min(500px, calc(100% - 104px));
+  overflow: hidden;
+}
+.library .ok {
+  color: var(--mint);
+}
+.library-body {
+  display: flex;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+.folders {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 150px;
+  flex: none;
+  overflow: auto;
+  border-right: 1px solid var(--line);
+  padding-right: 6px;
+}
+.folders > button {
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 4px 8px;
+  min-height: 28px;
+  text-align: left;
+}
+.folders small {
+  font-variant-numeric: tabular-nums;
+}
+.folders > button.target {
+  outline: 2px dashed var(--mint);
+  outline-offset: -2px;
+}
+.folder-tools {
+  justify-content: flex-start;
+  gap: 0;
+  margin-top: auto;
+  padding-top: 4px;
+}
+.folder-tools button {
+  padding: 4px 7px;
+  min-height: 26px;
+}
+.narrow {
+  display: none;
+}
+.gallery {
+  position: relative;
+  flex: 1;
+  align-content: start;
+}
+.gallery article {
+  position: relative;
+  border-radius: 6px;
+}
+.gallery article.picked {
+  background: #79dfbf1c;
+  box-shadow: inset 0 0 0 1px #79dfbf8c;
+}
+.check {
+  position: absolute;
+  z-index: 1;
+  top: 4px;
+  left: 4px;
+  padding: 2px;
+  min-height: 0;
+  border-radius: 4px;
+  background: #101615cc;
+  opacity: 0;
+}
+.gallery article:hover .check,
+.check:focus-visible,
+.selecting .check,
+.picked .check {
+  opacity: 1;
+}
+.picked .check {
+  color: var(--mint);
+}
+.rename {
+  padding: 0 4px 2px;
+}
+.rename input {
+  min-height: 26px;
+  text-align: center;
+}
+.marquee {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  border: 1px solid var(--mint);
+  background: #79dfbf22;
+}
+.selection-bar {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 2px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.selection-bar strong {
+  margin-right: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.selection-bar button {
+  padding: 5px 8px;
+}
+.library-menu {
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 176px;
+  padding: 4px;
+}
+.library-menu > small {
+  padding: 2px 8px 4px;
+}
+.library-menu button {
+  justify-content: flex-start;
+  min-height: 30px;
+}
+@media (max-width: 640px) {
+  .folders {
+    display: none;
+  }
+  .narrow {
+    display: inline-flex;
+  }
+  select.narrow {
+    display: block;
+  }
+  .selection-bar .label {
+    display: none;
+  }
+}
+</style>
