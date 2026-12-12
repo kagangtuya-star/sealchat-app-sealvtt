@@ -1,0 +1,652 @@
+import {
+  getCellPixelSize,
+  getCellLocation,
+  getCellCorners,
+  getNearestCellCoordinates,
+  gridDistance,
+} from './legacy/helpers/grid'
+import { beamWidth, conePoints, corners, dimensions, markFrame, textLayout } from './markGeometry'
+import { image, ruin, url } from './assets'
+import icons from './icons.json'
+import {
+  builtinOf,
+  clamp,
+  distance,
+  effects,
+  type Effect,
+  fogs,
+  isText,
+  pivotOf,
+  maskSize,
+  walls,
+  type State,
+  type Point,
+  type Grid,
+  type Mark,
+  type Piece,
+  type Weather,
+} from './model'
+
+export type Camera = Point & { z: number }
+type Ctx = CanvasRenderingContext2D
+export type Overlay = {
+  selected: string[]
+  selectedMark?: string
+  handles?: boolean
+  drag: Record<string, Point & { size?: number }>
+  draft?: Mark
+  pending: Mark[]
+  editing?: Mark
+  style?: Mark
+  measure: Point[]
+  box?: Point[]
+  grid?: Grid
+  // The GM's unsaved weather, previewed only on their own screen.
+  weather?: Weather
+  live: { moving: any[]; signals: any[] }
+  cursors: boolean
+  hover: string
+  local?: Point
+  // The token whose bars and captions the HUD currently replaces.
+  hud?: string
+}
+function geometry(grid: Grid) {
+  const type = grid.type === 'none' ? 'square' : grid.type
+  const g = {
+    type,
+    size: { x: 1, y: 1 },
+    measurement: {
+      type: type !== 'square' && grid.metric !== 'euclidean' ? ('manhattan' as const) : grid.metric,
+      scale: grid.unit,
+    },
+    inset: { topLeft: { x: 0, y: 0 }, bottomRight: { x: 1, y: 1 } },
+  }
+  return { g, cell: getCellPixelSize(g, grid.size, grid.size) }
+}
+export function snap(p: Point, grid: Grid) {
+  if (!grid.snap || grid.type === 'none') return p
+  const { g, cell } = geometry(grid)
+  const coord = getNearestCellCoordinates(g, p.x - grid.x, p.y - grid.y, cell)
+  const v = getCellLocation(g, coord.x, coord.y, cell)
+  return { x: v.x + grid.x, y: v.y + grid.y }
+}
+export function measure(points: Point[], grid: Grid) {
+  const { g, cell } = geometry(grid)
+  const at = (p: Point) => ({ x: p.x - grid.x, y: p.y - grid.y })
+  let total = 0
+  for (let i = 1; i < points.length; i++)
+    total +=
+      grid.type === 'none'
+        ? distance(points[i - 1], points[i]) / grid.size
+        : gridDistance(g, at(points[i - 1]), at(points[i]), cell)
+  return `${+(total * grid.distance).toFixed(2)} ${grid.unit}`
+}
+function gridLines(c: Ctx, w: number, h: number, grid: Grid, z: number) {
+  if (grid.type === 'none' || grid.opacity === 0 || grid.size * z < 5) return
+  c.save()
+  c.strokeStyle = grid.color
+  c.globalAlpha = grid.opacity
+  c.lineWidth = 1 / z
+  c.beginPath()
+  if (grid.type === 'square') {
+    for (let x = grid.x % grid.size; x < w; x += grid.size) {
+      c.moveTo(x, 0)
+      c.lineTo(x, h)
+    }
+    for (let y = grid.y % grid.size; y < h; y += grid.size) {
+      c.moveTo(0, y)
+      c.lineTo(w, y)
+    }
+  } else {
+    const { g, cell } = geometry(grid)
+    const first = getNearestCellCoordinates(g, -grid.x, -grid.y, cell),
+      last = getNearestCellCoordinates(g, w - grid.x, h - grid.y, cell)
+    for (let j = first.y - 1; j <= last.y + 1; j++)
+      for (let i = first.x - 1; i <= last.x + 1; i++) {
+        const p = getCellLocation(g, i, j, cell)
+        const corners = getCellCorners(g, p.x + grid.x, p.y + grid.y, cell)
+        c.moveTo(corners[0].x, corners[0].y)
+        for (const q of corners.slice(1, 4)) c.lineTo(q.x, q.y)
+      }
+  }
+  c.stroke()
+  c.restore()
+}
+function path(c: Ctx, points: Point[], close = false) {
+  if (!points.length) return
+  c.moveTo(points[0].x, points[0].y)
+  for (const p of points.slice(1)) c.lineTo(p.x, p.y)
+  if (close) c.closePath()
+}
+function tag(c: Ctx, p: Point, text: string, z: number, color = '#fff') {
+  c.save()
+  c.translate(p.x, p.y)
+  c.scale(1 / z, 1 / z)
+  c.font = '500 12px system-ui'
+  c.textAlign = 'center'
+  c.textBaseline = 'middle'
+  const w = c.measureText(text).width + 14
+  c.fillStyle = '#111716e8'
+  c.beginPath()
+  c.roundRect(-w / 2, -11, w, 22, 5)
+  c.fill()
+  c.fillStyle = color
+  c.fillText(text, 0, 0)
+  c.restore()
+}
+// Template captions sit on the map without a plate; an outline keeps them legible over any terrain.
+function caption(c: Ctx, p: Point, text: string, z: number, color: string) {
+  c.save()
+  c.translate(p.x, p.y)
+  c.scale(1 / z, 1 / z)
+  c.font = '700 15px system-ui'
+  c.textAlign = 'center'
+  c.textBaseline = 'middle'
+  c.lineJoin = 'round'
+  c.shadowColor = color
+  c.shadowBlur = 8
+  c.strokeStyle = '#091010e6'
+  c.lineWidth = 4
+  c.strokeText(text, 0, 0)
+  c.shadowBlur = 0
+  c.fillStyle = '#fff'
+  c.fillText(text, 0, 0)
+  c.restore()
+}
+const hitCanvas = document.createElement('canvas').getContext('2d')!
+export function hitDrawing(m: Mark, p: Point, z: number) {
+  return drawMark(hitCanvas, m, z, p)
+}
+export function noteInk(color: string) {
+  const rgb = parseInt(color.slice(1), 16)
+  return (rgb >> 16) * 0.299 + ((rgb >> 8) & 255) * 0.587 + (rgb & 255) * 0.114 > 145 ? '#242823' : '#ffffff'
+}
+function drawMark(c: Ctx, m: Mark, z: number, hit?: Point) {
+  const [a, b = a] = m.points,
+    kind = m.kind
+  const r = distance(a, b)
+  c.save()
+  if (m.rotation) {
+    const pivot = pivotOf(m)
+    c.translate(pivot.x, pivot.y)
+    c.rotate(m.rotation * Math.PI / 180)
+    c.translate(-pivot.x, -pivot.y)
+  }
+  c.globalAlpha = m.opacity ?? 1
+  if (m.blend) c.globalCompositeOperation = 'multiply'
+  c.lineJoin = c.lineCap = 'round'
+  c.strokeStyle = m.color
+  c.fillStyle = m.color + '48'
+  c.lineWidth = m.width
+  if (m.dash !== 'solid') c.setLineDash(m.dash === 'dashed' ? [14, 10] : [1, 8])
+  c.beginPath()
+  if (kind === 'light') {
+    if (!m.open && r) {
+      const glow = c.createRadialGradient(a.x, a.y, 0, a.x, a.y, r)
+      glow.addColorStop(0, m.color + '9a')
+      glow.addColorStop(1, m.color + '00')
+      c.fillStyle = glow
+      c.fillRect(a.x - r, a.y - r, r * 2, r * 2)
+    }
+    c.arc(a.x, a.y, 8 / z, 0, Math.PI * 2)
+    c.lineWidth = 2 / z
+  } else if (walls.includes(kind)) {
+    c.strokeStyle = m.open
+      ? '#68e5b6'
+      : kind === 'door'
+        ? '#ffb659'
+        : kind === 'window'
+          ? '#8fdfff'
+          : '#ff7373'
+    c.lineWidth = 5 / z
+    if (m.open) c.setLineDash([5 / z, 7 / z])
+    path(c, m.points)
+  } else if (isText(m)) {
+    const t = textLayout(m)
+    c.rect(t.x, t.y, t.width, t.height)
+    if (!hit) {
+      if (kind === 'note') {
+        c.fillStyle = m.color
+        c.fill()
+      }
+      c.font = t.font
+      c.textBaseline = 'middle'
+      c.fillStyle = kind === 'note' ? noteInk(m.color) : m.color
+      t.lines.forEach((line, i) => c.fillText(line, a.x, t.y + t.pad + (i + 0.5) * t.line))
+    }
+  } else if (kind === 'rect' || kind === 'fog' || kind === 'reveal') c.rect(a.x, a.y, b.x - a.x, b.y - a.y)
+  else if (kind === 'circle' || kind === 'ring') {
+    c.arc(a.x, a.y, r, 0, Math.PI * 2)
+    if (kind === 'ring') {
+      c.moveTo(a.x + r * 0.65, a.y)
+      c.arc(a.x, a.y, r * 0.65, 0, Math.PI * 2, true)
+    }
+  } else if (kind === 'triangle')
+    path(
+      c,
+      [
+        { x: (a.x + b.x) / 2, y: a.y },
+        { x: b.x, y: b.y },
+        { x: a.x, y: b.y },
+      ],
+      true,
+    )
+  else if (kind === 'cone') {
+    path(c, conePoints(m), true)
+  } else {
+    if (kind === 'beam') {
+      c.lineWidth = beamWidth(m)
+      c.globalAlpha *= 0.6
+    }
+    if (kind === 'paint') c.globalAlpha *= 0.45
+    path(c, m.points, kind === 'polygon' || kind.endsWith('Poly'))
+    if (kind === 'arrow') {
+      const t = Math.atan2(b.y - a.y, b.x - a.x)
+      for (const d of [-0.5, 0.5]) {
+        c.moveTo(b.x, b.y)
+        c.lineTo(b.x - 22 * Math.cos(t + d), b.y - 22 * Math.sin(t + d))
+      }
+    }
+  }
+  if (fogs.includes(kind)) {
+    const hide = kind.startsWith('fog')
+    c.globalAlpha = m.open ? 0.12 : 0.5
+    c.fillStyle = hide ? '#0a1019' : '#85e6d1'
+    c.strokeStyle = hide ? '#7986ac' : '#85e6d1'
+  }
+  if (hit) {
+    c.setLineDash([])
+    c.lineWidth += 12 / z
+    const inside = (m.fill || ['rect', 'triangle', 'polygon', 'circle', 'text', 'note', 'cone', 'ring'].includes(kind)) &&
+      c.isPointInPath(hit.x, hit.y, 'evenodd')
+    const result = inside || c.isPointInStroke(hit.x, hit.y)
+    c.restore()
+    return result
+  }
+  if (kind !== 'text' && kind !== 'note') {
+    if (m.fill || (fogs.includes(kind) && !kind.endsWith('Brush'))) c.fill('evenodd')
+    c.stroke()
+  }
+  c.restore()
+}
+export function effectiveMarks(marks: Mark[], over: Overlay) {
+  if (!over.pending.length && !over.style && !over.draft) return marks
+  const items = new Map(marks.map(m => [m.id, m]))
+  for (const m of [...over.pending, over.style, over.draft]) if (m) items.set(m.id, m)
+  return [...items.values()]
+}
+function drawFrame(c: Ctx, m: Mark, z: number, selected: boolean, grid: Grid, cam: Camera, width: number, height: number) {
+  const { center, angle, w, h, handles } = markFrame(m, z)
+  if (selected) {
+    c.save()
+    c.translate(center.x, center.y)
+    c.rotate(angle * Math.PI / 180)
+    c.beginPath()
+    c.rect(-w, -h, w * 2, h * 2)
+    c.moveTo(0, -h)
+    c.lineTo(0, -h - 25 / z)
+    c.lineWidth = 3 / z
+    c.strokeStyle = '#0d211dc0'
+    c.stroke()
+    c.lineWidth = 1.3 / z
+    c.strokeStyle = '#92ffe1'
+    c.stroke()
+    c.restore()
+    c.save()
+    c.fillStyle = '#aeffe7'
+    c.strokeStyle = '#12332b'
+    c.lineWidth = 1.5 / z
+    handles.forEach((p, i) => {
+      c.beginPath()
+      c.arc(p.x, p.y, (i === 4 ? 6 : 4.5) / z, 0, Math.PI * 2)
+      c.fill()
+      c.stroke()
+    })
+    c.restore()
+  }
+  const label = dimensions(m, grid)
+  if (label) {
+    const bottom = Math.max(...handles.map(p => p.y))
+    const top = Math.min(...handles.map(p => p.y))
+    const y = bottom * z + cam.y + 36 < height ? bottom + 23 / z : top - 23 / z
+    const margin = Math.min(width / 2, label.length * 4 + 16)
+    tag(c, {
+      x: (clamp(center.x * z + cam.x, margin, width - margin) - cam.x) / z,
+      y: (clamp(y * z + cam.y, 16, height - 16) - cam.y) / z,
+    }, label, z, '#a3ffe1')
+  }
+}
+export function pieceLayout(t: Piece, grid: Grid, z: number) {
+  const radius = t.size * grid.size * 0.46 * z
+  const corner = Math.max(14, radius + 5)
+  const barWidth = Math.min(260, Math.max(104, radius * 2 + 32,
+    ...t.bars.map(b => `${b.name}  ${b.value} / ${b.max}`.length * 7.5 + 20)))
+  const orbit = Math.max(radius, (t.effects?.length || 0) * 3.3)
+  const barTop = Math.max(corner + 7, orbit + (t.effects?.length ? 17 : 8))
+  return { radius, corner, barWidth, barTop, row: 21, orbit, markY: -Math.max(orbit + 12, corner) - 13 }
+}
+const glyphs = new Map<Effect, Path2D>()
+function badge(c: Ctx, key: Effect, x: number, y: number) {
+  if (!glyphs.has(key)) {
+    const glyph = new Path2D()
+    for (const [tag, attrs] of icons[key] as [string, Record<string, string>][]) {
+      if (tag === 'path') glyph.addPath(new Path2D(attrs.d))
+      if (tag === 'circle') {
+        glyph.moveTo(+attrs.cx + +attrs.r, +attrs.cy)
+        glyph.arc(+attrs.cx, +attrs.cy, +attrs.r, 0, Math.PI * 2)
+      }
+    }
+    glyphs.set(key, glyph)
+  }
+  c.save()
+  c.translate(x, y)
+  c.fillStyle = '#101817'
+  c.strokeStyle = effects[key][1]
+  c.lineWidth = 1
+  c.beginPath()
+  c.arc(0, 0, 9, 0, Math.PI * 2)
+  c.fill()
+  c.stroke()
+  c.scale(0.55, 0.55)
+  c.translate(-12, -12)
+  c.lineWidth = 2.4
+  c.lineJoin = c.lineCap = 'round'
+  c.stroke(glyphs.get(key)!)
+  c.restore()
+}
+function drawPiece(
+  c: Ctx,
+  t: Piece,
+  p: Point,
+  src: string,
+  grid: Grid,
+  z: number,
+  over: Overlay,
+  active: boolean,
+  invalidate: () => void,
+) {
+  const { radius, corner, barWidth, barTop, row, orbit, markY } = pieceLayout(t, grid, z)
+  const r = radius / z,
+    selected = over.selected.includes(t.id)
+  const img = image(src, invalidate)
+  c.save()
+  c.translate(p.x, p.y)
+  if (t.hidden) c.globalAlpha = 0.47
+  if (t.lit && (t.light || t.dim)) {
+    const l = Math.max(t.dim, t.light) * grid.size,
+      g = c.createRadialGradient(0, 0, r, 0, 0, l + r)
+    g.addColorStop(0, t.lightColor + '60')
+    g.addColorStop(1, t.lightColor + '00')
+    c.fillStyle = g
+    c.fillRect(-l - r, -l - r, 2 * (l + r), 2 * (l + r))
+  }
+  c.beginPath()
+  c.arc(0, 0, r, 0, Math.PI * 2)
+  c.fillStyle = '#25302f'
+  c.shadowColor = '#080f12'
+  c.shadowBlur = 12
+  c.shadowOffsetY = 5
+  c.fill()
+  c.shadowColor = 'transparent'
+  c.save()
+  c.clip()
+  c.rotate((t.rotation * Math.PI) / 180)
+  if (img) c.drawImage(img, -r, -r, 2 * r, 2 * r)
+  c.restore()
+  c.strokeStyle = t.color
+  c.lineWidth = 2.6 / z
+  c.stroke()
+  if (active || selected) {
+    c.strokeStyle = active ? '#ffce61' : '#fff'
+    c.lineWidth = 2 / z
+    if (selected) c.setLineDash([6 / z, 4 / z])
+    c.beginPath()
+    c.arc(0, 0, r + 5 / z, 0, Math.PI * 2)
+    c.stroke()
+    c.setLineDash([])
+  }
+  c.scale(1 / z, 1 / z)
+  const statuses = t.effects || []
+  statuses.forEach((key, i) => {
+    const angle = -Math.PI / 2 + i * 2 * Math.PI / statuses.length
+    badge(c, key, Math.cos(angle) * orbit, Math.sin(angle) * orbit)
+  })
+  const resizing = over.drag[t.id]?.size
+  if (resizing !== undefined && over.hud !== t.id) tag(c, { x: 0, y: -corner - 16 }, `${+resizing.toFixed(2)} 格`, 1, '#a3ffe1')
+  if (selected && over.handles && over.selected.length === 1) {
+    c.lineWidth = 1
+    c.strokeStyle = '#bfffee'
+    c.strokeRect(-corner, -corner, 2 * corner, 2 * corner)
+    c.fillStyle = '#a1ffe4'
+    c.strokeStyle = '#172823'
+    for (const { x, y } of corners) {
+      c.fillRect(x * corner - 4, y * corner - 4, 8, 8)
+      c.strokeRect(x * corner - 4, y * corner - 4, 8, 8)
+    }
+  }
+  // The HUD shows editable copies of the bars and captions.
+  if (over.hud === t.id) {
+    c.restore()
+    return
+  }
+  let y = barTop
+  c.textBaseline = 'middle'
+  c.lineJoin = 'round'
+  const left = -barWidth / 2
+  for (const bar of t.bars) {
+    const h = row - 3
+    c.fillStyle = '#0d1312e8'
+    c.beginPath()
+    c.roundRect(left, y, barWidth, h, 4)
+    c.fill()
+    c.fillStyle = bar.color
+    c.beginPath()
+    c.roundRect(left + 1.5, y + 1.5, Math.max(0, (barWidth - 3) * clamp(bar.value / bar.max, 0, 1)), h - 3, 3)
+    c.fill()
+    const value = `${bar.value} / ${bar.max}`
+    c.strokeStyle = '#0d1312e0'
+    c.lineWidth = 3
+    c.fillStyle = '#fff'
+    c.font = 'bold 12.5px system-ui'
+    const numbers = c.measureText(value).width
+    c.font = '600 11px system-ui'
+    const named = c.measureText(bar.name).width + numbers + 20 <= barWidth
+    if (named) {
+      c.textAlign = 'left'
+      c.strokeText(bar.name, left + 6, y + h / 2)
+      c.fillText(bar.name, left + 6, y + h / 2)
+    }
+    c.font = 'bold 12.5px system-ui'
+    c.textAlign = named ? 'right' : 'center'
+    const x = named ? -left - 6 : 0
+    c.strokeText(value, x, y + h / 2, barWidth - 6)
+    c.fillText(value, x, y + h / 2, barWidth - 6)
+    y += row
+  }
+  c.textAlign = 'center'
+  if (t.mark || t.locked || t.hidden)
+    tag(
+      c,
+      { x: 0, y: markY },
+      [t.hidden ? '隐' : '', t.locked ? '锁' : '', t.mark].filter(Boolean).join(' '),
+      1,
+    )
+  if (t.label || selected || over.hover === t.id) tag(c, { x: 0, y: y + 12 }, t.label || t.name, 1)
+  c.restore()
+}
+// The weather tint eases between targets; the scene redraws only while it is still moving.
+let tint = { color: [0, 0, 0], alpha: 0 },
+  tintFrom = tint,
+  tintGoal = '',
+  tintStart = 0
+function weatherTint(weather: Weather | undefined, invalidate: () => void) {
+  const on = weather?.on && weather.tint.alpha > 0
+  const goal = on ? weather.tint : { color: weather?.tint.color || '#000000', alpha: 0 }
+  const key = `${goal.color}:${goal.alpha}`
+  const now = performance.now()
+  const n = parseInt(goal.color.slice(1), 16)
+  const to = [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+  if (key !== tintGoal) {
+    // The first scene opens already tinted; later changes ease in.
+    tintFrom = tintGoal ? tint : { color: to, alpha: goal.alpha }
+    tintGoal = key
+    tintStart = now
+  }
+  const span = (weather?.transition ?? 0) * 1000
+  const k = span > 0 ? Math.min(1, (now - tintStart) / span) : 1
+  const e = k * k * (3 - 2 * k)
+  // A tint fading in from nothing keeps its target colour instead of passing through black.
+  const from = tintFrom.alpha > 0 ? tintFrom.color : to
+  tint = { color: to.map((v, i) => from[i] + (v - from[i]) * e), alpha: tintFrom.alpha + (goal.alpha - tintFrom.alpha) * e }
+  if (k < 1) invalidate()
+  return tint
+}
+export function render(
+  canvas: HTMLCanvasElement,
+  s: State,
+  cam: Camera,
+  over: Overlay,
+  invalidate: () => void,
+) {
+  const dpr = Math.min(2, devicePixelRatio || 1),
+    w = canvas.clientWidth,
+    h = canvas.clientHeight
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr)
+    canvas.height = Math.round(h * dpr)
+  }
+  const c = canvas.getContext('2d')!
+  const { width, height } = s.board,
+    { z } = cam
+  const scene = s.scene,
+    grid = over.grid || scene.grid
+  c.setTransform(dpr, 0, 0, dpr, 0, 0)
+  c.clearRect(0, 0, w, h)
+  c.save()
+  c.translate(cam.x, cam.y)
+  c.scale(z, z)
+  c.fillStyle = '#27312e'
+  c.fillRect(0, 0, width, height)
+  const bg = builtinOf(s.board) === 'Ruin' ? ruin(invalidate) : image(url(s.board), invalidate)
+  if (bg) c.drawImage(bg, 0, 0, width, height)
+  c.beginPath()
+  c.rect(0, 0, width, height)
+  c.clip()
+  gridLines(c, width, height, grid, z)
+  const gm = s.gm && !s.preview
+  const { step, cols } = maskSize(s.board)
+  function shade(memory: boolean) {
+    if (!s.mask) return
+    c.save()
+    c.globalAlpha = gm ? 0.36 : 1
+    for (let i = 0; i < s.mask.length; ) {
+      const v = s.mask[i],
+        x = i % cols,
+        y = Math.floor(i / cols)
+      let n = 1
+      while (x + n < cols && s.mask[i + n] === v) n++
+      if (v === '0' || (memory && v === '1') || (!memory && v === '3')) {
+        c.fillStyle = v === '1' ? '#070b11b0' : v === '3' ? '#10132b55' : '#0c1116'
+        c.fillRect(x * step, y * step, n * step + 1 / z, step + 1 / z)
+      }
+      i += n
+    }
+    c.restore()
+  }
+  shade(true)
+  const marks = effectiveMarks(scene.marks, over)
+  for (const m of marks)
+    if (m.id !== over.editing?.id && (!fogs.includes(m.kind) || gm)) drawMark(c, m, z)
+  for (const m of marks)
+    if (m.template && m.text) caption(c, markFrame(m, z).center, m.text, z, m.color)
+  const moving = new Map<string, Point & { size?: number }>(over.live.moving.map((m: any) => [m.id, m.point]))
+  const assets = new Map(s.catalog.assets.map((a) => [a.id, a]))
+  for (const t of [...scene.pieces].sort((a, b) => a.layer - b.layer)) {
+    const pose = over.drag[t.id] || moving.get(t.id) || t
+    drawPiece(
+      c,
+      pose.size && pose.size !== t.size ? { ...t, size: pose.size } : t,
+      pose,
+      url(assets.get(t.asset)),
+      grid,
+      z,
+      over,
+      t.id === scene.battle.current,
+      invalidate,
+    )
+  }
+  // Under the fog of war, so unexplored cells stay uniformly dark.
+  const shadeWeather = weatherTint(over.weather || scene.weather, invalidate)
+  if (shadeWeather.alpha > 0.002) {
+    const [r, g, b] = shadeWeather.color.map(Math.round)
+    c.save()
+    c.globalCompositeOperation = 0.299 * r + 0.587 * g + 0.114 * b < 115 ? 'multiply' : 'soft-light'
+    c.globalAlpha = Math.min(1, shadeWeather.alpha * 1.6)
+    c.fillStyle = `rgb(${r},${g},${b})`
+    c.fillRect(0, 0, width, height)
+    c.restore()
+  }
+  if (!gm && s.mask) {
+    // Keep the remembered map, not glow, bars or drawings from adjacent cells.
+    c.save()
+    c.beginPath()
+    for (let i = 0; i < s.mask.length; ) {
+      const v = s.mask[i],
+        x = i % cols,
+        y = Math.floor(i / cols)
+      let n = 1
+      while (x + n < cols && s.mask[i + n] === v) n++
+      if (v === '1') c.rect(x * step, y * step, n * step, step)
+      i += n
+    }
+    c.clip()
+    if (bg) c.drawImage(bg, 0, 0, width, height)
+    c.fillStyle = '#070b11b0'
+    c.fillRect(0, 0, width, height)
+    c.restore()
+    shade(false)
+  }
+  if (over.measure.length) {
+    c.strokeStyle = '#ffdd7a'
+    c.lineWidth = 2 / z
+    c.beginPath()
+    path(c, over.measure)
+    c.stroke()
+    for (const p of over.measure) {
+      c.beginPath()
+      c.arc(p.x, p.y, 4 / z, 0, Math.PI * 2)
+      c.fillStyle = '#ffe397'
+      c.fill()
+    }
+    const p = over.measure[over.measure.length - 1]
+    tag(c, { x: p.x, y: p.y - 22 / z }, measure(over.measure, grid), z, '#ffdc7b')
+  }
+  if (over.box) {
+    const [a, b] = over.box
+    c.strokeStyle = '#88f7dd'
+    c.lineWidth = 1 / z
+    c.fillStyle = '#69fbdf29'
+    c.fillRect(a.x, a.y, b.x - a.x, b.y - a.y)
+    c.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y)
+  }
+  for (const sig of [...over.live.signals, ...(over.local ? [over.local] : [])] as any[]) {
+    if (sig.kind === 'focus' || sig.kind === 'thunder' || (sig.kind === 'cursor' && !over.cursors)) continue
+    c.strokeStyle = `hsl(${(Array.from(String(sig.user)).reduce((n, ch) => n + ch.charCodeAt(0), 0) * 23) % 360},85%,68%)`
+    c.lineWidth = 3 / z
+    c.beginPath()
+    if (sig.points) path(c, sig.points)
+    else if (sig.kind === 'cursor')
+      path(c, [sig, { x: sig.x + 5 / z, y: sig.y + 15 / z }, { x: sig.x + 14 / z, y: sig.y + 9 / z }], true)
+    else c.arc(sig.x, sig.y, (sig.kind === 'laser' ? 6 : 22) / z, 0, Math.PI * 2)
+    c.stroke()
+  }
+  c.restore()
+  const active = over.editing || over.draft || marks.find(m => m.id === over.selectedMark)
+  if (active && (active.id === over.selectedMark || active.template)) {
+    c.save()
+    c.translate(cam.x, cam.y)
+    c.scale(z, z)
+    drawFrame(c, active, z, active.id === over.selectedMark, grid, cam, w, h)
+    c.restore()
+  }
+}
