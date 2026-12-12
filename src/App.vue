@@ -15,6 +15,7 @@ import QuickEdit from './QuickEdit.vue'
 import TokenHud from './TokenHud.vue'
 import TurnMarker from './TurnMarker.vue'
 import WeatherStrip from './WeatherStrip.vue'
+import Notebook from './Notebook.vue'
 import { weatherPresetGroups, weatherPresets, weatherSeed } from './model'
 import { weatherEngine, type WeatherPrefs } from './weather'
 import { tooltips } from './tooltip'
@@ -63,6 +64,8 @@ const {
   cancelPointer,
 } = interaction(api, canvas)
 const scene = computed(() => state.value!.scene)
+// Width the open notebook takes from the right edge; right-anchored panels move aside.
+const notesOffset = ref(0)
 const colors = ['#f8c763', '#ff8676', '#b79aff', '#83c8ff', '#67e3bb', '#ffffff', '#242927']
 const visibleTools = computed(() => (gm.value ? tools : tools.slice(0, 6)))
 const floating = computed(() => choices[tool.value] || tool.value === 'measure' || tool.value === 'weather' || selectedMark.value)
@@ -231,7 +234,7 @@ onMounted(api.start)
 onBeforeUnmount(api.stop)
 </script>
 <template>
-  <main @contextmenu.prevent>
+  <main :style="{ '--notes': notesOffset + 'px' }" @contextmenu.prevent>
     <canvas
       v-show="state"
       ref="canvas"
@@ -592,6 +595,7 @@ onBeforeUnmount(api.stop)
           @close="panel = ''"
           @spawn="addToken"
       /></Transition>
+      <Notebook :api="api" :gm="state.gm" :uid="state.uid" @offset="notesOffset = $event" />
       <div v-if="message" class="status float" role="status">{{ message }}</div>
     </template>
   </main>
