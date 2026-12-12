@@ -104,20 +104,26 @@ try {
   await gm('folder', { library: 'maps', id: 'Grass', name: '遗迹' })
   assert.equal((await gm('read')).catalog.maps.find(m => m.id === 'Grass').folder, '遗迹')
   const items = ['p0', 'p1'].map(id => ({
-    id, version: 1, patch: { size: 1.375, effects: ['flame', 'shield'], label: '队伍' },
+    id, version: 1, patch: { size: 1.375, effects: ['flame', 'shield'], name: id === 'p0' ? '' : '  ', label: '队伍', ring: 'double', color: '#ff8676' },
   }))
   await assert.rejects(player('batch', { items: [items[0], { ...items[1], version: 2 }] }), { code: 'REVISION_CONFLICT' })
   assert.equal((await token('p0')).size, 1)
   await assert.rejects(edit(await token('p0'), { effects: ['unknown'] }), { code: 'INVALID_PARAMS' })
+  assert.equal((await token('p0')).ring, 'none')
+  await assert.rejects(edit(await token('p0'), { ring: 'unknown' }), { code: 'INVALID_PARAMS' })
   await player('batch', { items })
   for (const { id } of items) {
     const updated = await token(id)
     assert.equal(updated.size, 1.375)
+    assert.equal(updated.name, '')
+    assert.equal(updated.ring, 'double')
+    assert.equal(updated.color, '#ff8676')
     assert.deepEqual(updated.effects, ['flame', 'shield'])
     assert.equal(updated.label, '队伍')
   }
   await player('undo')
   assert.equal((await token('p1')).size, 1)
+  assert.equal((await token('p1')).ring, 'none')
   await order('join', { ids: ['p0', 'p3', 'p4'] })
   const beforeHide = await player('read')
   await edit(await token('p4'), { hidden: true, name: 'secret-unit' })
