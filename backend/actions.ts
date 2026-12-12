@@ -18,6 +18,7 @@ import {
   type Piece,
   type Point,
   type Scene,
+  type TokenDefaults,
   type Weather,
 } from '../src/model.ts'
 import { sight } from './sight.ts'
@@ -130,8 +131,20 @@ export function newBoard(input: any, owner: string, base?: Board): Board {
   }
 }
 export function changePiece(p: Piece, patch: any, gm: boolean, board: Board) {
-  const q = { ...p, version: p.version + 1 }
-  for (const k of ['hidden', 'locked'] as const)
+  const q = { ...p, ...changeAttributes(p, patch, gm), version: p.version + 1 }
+  if ('x' in patch || 'y' in patch) Object.assign(q, point(patch, board))
+  if ('name' in patch) q.name = text(patch.name) || '棋子'
+  if ('effects' in patch) {
+    const keys = Object.keys(effects)
+    requireThat(Array.isArray(patch.effects) && patch.effects.length <= keys.length)
+    requireThat(patch.effects.every((k: string) => keys.includes(k)))
+    q.effects = keys.filter((k) => patch.effects.includes(k)) as Piece['effects']
+  }
+  return q
+}
+export function changeAttributes(p: TokenDefaults, patch: any, gm: boolean) {
+  const q = { ...p }
+  for (const k of ['hidden', 'locked', 'shareVision'] as const)
     if (k in patch) {
       allow(gm)
       q[k] = !!patch[k]
@@ -148,17 +161,9 @@ export function changePiece(p: Piece, patch: any, gm: boolean, board: Board) {
     allow(gm)
     q.modifier = num(patch.modifier, -999, 999)
   }
-  if ('x' in patch || 'y' in patch) Object.assign(q, point(patch, board))
-  if ('name' in patch) q.name = text(patch.name) || '棋子'
   if ('color' in patch) q.color = color(patch.color)
   if ('label' in patch) q.label = text(patch.label)
   if ('mark' in patch) q.mark = text(patch.mark, 16)
-  if ('effects' in patch) {
-    const keys = Object.keys(effects)
-    requireThat(Array.isArray(patch.effects) && patch.effects.length <= keys.length)
-    requireThat(patch.effects.every((k: string) => keys.includes(k)))
-    q.effects = keys.filter((k) => patch.effects.includes(k)) as Piece['effects']
-  }
   if ('layer' in patch) q.layer = num(patch.layer, -999, 999)
   if ('size' in patch) q.size = num(patch.size, 0.25, 20)
   if ('rotation' in patch) q.rotation = num(patch.rotation, -360, 360)
@@ -308,7 +313,12 @@ export function edit(
       requireThat(a)
       const pos = point(item, board)
       allow(gm || view.visible(pos))
-      const t = piece(uid(), a, pos)
+      const t = piece(uid(), a, pos, catalog.tokenFolders)
+      if (!gm) {
+        t.hidden = t.locked = t.shareVision = false
+        t.modifier = 0
+        t.bars = t.bars.filter(b => !b.private)
+      }
       let n = 1
       while (scene.pieces.some((p) => !p.hidden && p.name === t.name)) t.name = `${a.name.slice(0, 58)} ${++n}`
       scene.pieces.push(t)
@@ -336,7 +346,7 @@ export function edit(
           version: 1,
         }
         if (!gm) {
-          copy.sight = 0
+          copy.shareVision = false
           copy.modifier = 0
           copy.score = 0
           copy.bars = copy.bars.filter((b) => !b.private)
@@ -345,7 +355,7 @@ export function edit(
         scene.pieces.push(copy)
       } else {
         const next = changePiece(p, item.patch, gm, board)
-        allow(gm || view.visible(next) || p.sight > 0)
+        allow(gm || view.visible(next) || (p.shareVision && p.sight > 0))
         Object.assign(p, next)
       }
     }

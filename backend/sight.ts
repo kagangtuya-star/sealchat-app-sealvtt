@@ -38,7 +38,7 @@ export function sight(scene: Scene, board: Board) {
   }
   const exposed = scene.pieces.filter((p) => !p.hidden)
   const eyes = scene.dynamic
-    ? exposed.filter((p) => p.sight).map((p) => field(p, p.sight * scene.grid.size, p.rotation, p.angle))
+    ? exposed.filter((p) => p.shareVision && p.sight).map((p) => field(p, p.sight * scene.grid.size, p.rotation, p.angle))
     : []
   const lights =
     scene.dynamic && scene.dark
