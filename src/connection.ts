@@ -37,6 +37,7 @@ export function connection() {
   type Pose = Point & { size?: number }
   type Motion = { id: string; user: string; point: Pose; from: Pose; target: Pose; at: number; until: number }
   const motion = new Map<string, Motion>()
+  const noteListeners = new Set<(signal: { doc: string; rev: number }) => void>()
   const signals = new Map<string, any>()
   function resetLive() {
     clearTimeout(expiry)
@@ -181,6 +182,10 @@ export function connection() {
       client = current
       if (closed) return client.close()
       client.events.on('vtt.changed', refresh)
+      client.events.on('vtt.notes', (signal: any) => {
+        if (signal && typeof signal.doc === 'string' && Number.isSafeInteger(signal.rev))
+          noteListeners.forEach((fn) => fn(signal))
+      })
       client.realtime.on('vtt', data => receive(data))
       client.realtime.on('vtt', data => receive(data, true), { audience: 'managers' })
       client.members.onChanged(online)
@@ -251,6 +256,12 @@ export function connection() {
     call,
     send,
     cancelDrag() { client?.realtime.cancel('vtt', 'drag') },
+    // Notebook RPC. Signals only say which page moved to which revision.
+    notes: (data: any) => client.backend.call<any>('notes', JSON.parse(JSON.stringify(data))),
+    onNotes(fn: (signal: { doc: string; rev: number }) => void) {
+      noteListeners.add(fn)
+      return () => noteListeners.delete(fn)
+    },
     update,
     start,
     stop,
