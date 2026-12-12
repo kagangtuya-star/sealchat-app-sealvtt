@@ -3,12 +3,16 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { libraryDrag, thumb } from './assets'
 import { ancestors, defaultGrid, type Asset, type TokenFolder } from './model'
 import TokenTemplate from './TokenTemplate.vue'
+import type { Numbering } from './deployment'
 import type { connection } from './connection'
 import Icon from './Icon.vue'
 import LibraryForm from './LibraryForm.vue'
 import { selection } from './librarySelection'
-const props = defineProps<{ api: ReturnType<typeof connection>; tab: string }>()
-const emit = defineEmits<{ close: []; spawn: [asset: string | string[]]; tab: [tab: string] }>()
+const props = defineProps<{ api: ReturnType<typeof connection>; tab: string; numbering: Numbering }>()
+const emit = defineEmits<{
+  close: []; spawn: [ids: string[], folderId?: string]; tab: [tab: string]
+  dragTokens: [ids: string[], folderId?: string]; endDrag: []; numbering: [mode: Numbering]
+}>()
 const { state, update, upload } = props.api
 type FormKind = 'move' | 'rename' | 'grid' | 'delete'
 type Skip = { id: string; code: string }
@@ -74,6 +78,7 @@ const folderList = computed(() => {
 })
 const folders = computed(() => folderList.value.map(f => f.id))
 const folderDrag = 'application/x-vtt-folder'
+const draggingTokens = ref(false)
 const moving = ref(false)
 const parent = ref('')
 async function moveFolder(id: string, parentId: string) {
@@ -186,8 +191,7 @@ async function switchTo(id: string) {
   if (await update({ op: 'switch', id })) emit('close')
 }
 function place(items: Asset[]) {
-  if (items.length > 24) notify(`一次最多放置 24 枚，已放置前 24 枚`, 'warn')
-  emit('spawn', items.length === 1 ? items[0].id : items.slice(0, 24).map((a) => a.id))
+  emit('spawn', items.map(a => a.id))
 }
 function favorite(items: Asset[], value: boolean) {
   void update({ op: 'favorite', ids: items.map((a) => a.id), value })
@@ -280,6 +284,8 @@ const menuActions = computed<Action[]>(() => {
   if (!node) return []
   const n = Number(canRenameFolder.value)
   return [
+    { key: 'place', icon: 'map-pin', label: '放置全部棋子', n: inFolder.value.length,
+      run: () => emit('spawn', [], node.id) },
     { key: 'child', icon: 'folder-plus', label: '新建子文件夹', n: Number(path.value.length < 5), run: () => editFolder('new') },
     { key: 'rename', icon: 'folder-pen', label: '重命名', n, run: () => editFolder('rename') },
     { key: 'move', icon: 'folder-input', label: '移动文件夹', n, run: () => {
@@ -333,7 +339,7 @@ function click(a: Asset, e: MouseEvent) {
   if (e.ctrlKey || e.metaKey || selecting.value) return toggle(a.id)
   if (maps.value) {
     if (state.value!.board.id !== a.id) void switchTo(a.id)
-  } else emit('spawn', a.id)
+  } else emit('spawn', [a.id])
 }
 function openMenu(x: number, y: number, ids: string[]) {
   menu.value = {
@@ -401,9 +407,18 @@ function marqueeStart(e: PointerEvent) {
 const draggable = (a: Asset) => !touch && renaming.value !== a.id && (!maps.value || manageable(a))
 function drag(a: Asset, e: DragEvent) {
   const ids = has(a.id) ? [...picked.value] : [a.id]
+  if (!maps.value) {
+    draggingTokens.value = true
+    emit('dragTokens', ids)
+  }
   e.dataTransfer?.setData('text/plain', a.id)
   e.dataTransfer?.setData(libraryDrag, JSON.stringify(ids))
   if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copyMove'
+}
+function dragFolder(id: string, e: DragEvent) {
+  draggingTokens.value = true
+  e.dataTransfer?.setData(folderDrag, id)
+  emit('dragTokens', [], id)
 }
 function folderOver(e: DragEvent, name: string) {
   if (!writable.value || !e.dataTransfer?.types.some(t => t === libraryDrag || t === folderDrag)) return
@@ -513,7 +528,8 @@ async function deleteFolder() {
 }
 </script>
 <template>
-  <section v-if="state" class="float library" :class="{ dragging }" @keydown="key"
+  <section v-if="state" class="float library" :class="{ dragging, draggingTokens }" @keydown="key"
+    @dragend="draggingTokens = false; dropFolder = undefined; emit('endDrag')"
     @dragover.prevent="dragging = !!writable && !!$event.dataTransfer?.types.includes('Files')"
     @dragleave="!($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node) && (dragging = false)"
     @drop.prevent.stop="add($event.dataTransfer?.files)">
@@ -604,17 +620,10 @@ async function deleteFolder() {
             <Icon :name="collapsed.has(f.id) ? 'chevron-right' : 'chevron-down'" :size="14" />
           </button>
           <button class="grow" :title="f.title" :class="{ active: folder === f.id }"
-            :draggable="!touch && folderTools && !maps && tree.some(n => n.id === f.id && owned(n))"
-            @dragstart="$event.dataTransfer?.setData(folderDrag, f.id)" @click="folder = f.id"
+            :draggable="!touch && folderTools && !maps"
+            @dragstart="dragFolder(f.id, $event)" @click="folder = f.id"
             @dblclick="canRenameFolder && editFolder('rename')">
             <Icon :name="f.preset ? 'settings' : 'folder'" :size="14" /><span class="grow">{{ f.name }}</span><small>{{ f.count }}</small>
-          </button>
-        </div>
-        <div v-if="folderTools" class="row folder-tools">
-          <button :title="current ? '新建子文件夹' : '新建文件夹'" :disabled="!!progress || path.length >= 5" @click="editFolder('new')"><Icon name="folder-plus" :size="15" /></button>
-          <button title="重命名文件夹" :disabled="!canRenameFolder" @click="editFolder('rename')"><Icon name="folder-pen" :size="15" /></button>
-          <button title="删除空文件夹" class="danger" :disabled="!canDeleteFolder" @click="deleteFolder">
-            <Icon name="trash-2" :size="15" />
           </button>
         </div>
       </nav>
@@ -662,6 +671,24 @@ async function deleteFolder() {
         <span v-if="!filtered.length" class="muted">暂无素材</span>
       </div>
     </div>
+    <div v-if="writable" class="row folder-tools" :class="{ 'maps-only': maps }">
+      <template v-if="folderTools">
+        <button :title="current ? '新建子文件夹' : '新建文件夹'" :disabled="!!progress || path.length >= 5" @click="editFolder('new')"><Icon name="folder-plus" :size="15" /></button>
+        <button title="重命名文件夹" :disabled="!canRenameFolder" @click="editFolder('rename')"><Icon name="folder-pen" :size="15" /></button>
+        <button title="删除空文件夹" class="danger" :disabled="!canDeleteFolder" @click="deleteFolder"><Icon name="trash-2" :size="15" /></button>
+      </template>
+      <button v-if="current && folderTools" title="放置全部棋子" :disabled="!inFolder.length" @click="emit('spawn', [], current.id)">
+        <Icon name="map-pin" :size="16" />
+      </button>
+      <label v-if="!maps" class="numbering" :class="{ enabled: numbering !== 'off' }"
+        :title="`相同Token自动编号：${numbering === 'off' ? '关闭' : numbering === 'number' ? '数字' : '字母'}`">
+        <Icon :name="numbering === 'letter' ? 'type' : 'list-ordered'" :size="17" />
+        <select aria-label="相同Token自动编号" :value="numbering"
+          @change="emit('numbering', ($event.target as HTMLSelectElement).value as Numbering)">
+          <option value="off">关闭</option><option value="number">数字 1, 2, 3</option><option value="letter">字母 A, B, C</option>
+        </select>
+      </label>
+    </div>
     <div v-if="selecting" class="row selection-bar">
       <strong>已选 {{ picked.length }}</strong>
       <button title="全选当前列表 (Ctrl/Cmd+A)" @click="all"><Icon name="list-checks" :size="16" /></button>
@@ -694,6 +721,15 @@ async function deleteFolder() {
 .library .ok {
   color: var(--mint);
 }
+/* Keep directory drop targets available while freeing the rest of the map. */
+.library.draggingTokens {
+  pointer-events: none;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.draggingTokens > :not(.library-body), .draggingTokens .gallery { opacity: 0; }
+.draggingTokens .folders { pointer-events: auto; background: #171d1cf5; border-radius: 6px; }
 .library-body {
   display: flex;
   gap: 8px;
@@ -734,9 +770,13 @@ async function deleteFolder() {
 .folder-tools {
   justify-content: flex-start;
   gap: 0;
-  margin-top: auto;
+  border-top: 1px solid var(--line);
   padding-top: 4px;
 }
+.numbering { position: relative; width: 32px; justify-content: center; border-radius: 5px; }
+.numbering.enabled { background: #72edc820; color: var(--mint); }
+.numbering:hover, .numbering:focus-within { outline: 1px solid var(--mint); }
+.numbering select { position: absolute; inset: 0; max-width: none; height: 100%; opacity: 0; cursor: pointer; }
 .folder-tools button {
   padding: 4px 7px;
   min-height: 26px;
@@ -824,6 +864,7 @@ async function deleteFolder() {
   padding: 6px 7px;
 }
 @media (max-width: 640px) {
+  .folder-tools > button:not(:last-of-type), .maps-only, .folder-tools > button.danger { display: none; }
   .folders {
     display: none;
   }
