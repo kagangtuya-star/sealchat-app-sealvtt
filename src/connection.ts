@@ -120,6 +120,7 @@ export function connection() {
           preview,
           revision: prev?.revision,
           catalogRevision: prev?.catalogRevision,
+          libraryManager: prev?.libraryManager,
           full: prev && prev.gm && !prev.preview,
         })
         if (generation !== epoch) continue

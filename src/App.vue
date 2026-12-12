@@ -6,6 +6,7 @@ import { libraryDrag, url } from './assets'
 import { getDurationHMS, getHMSDuration } from './legacy/helpers/timer'
 import Icon from './Icon.vue'
 import Library from './Library.vue'
+import TokenTemplate from './TokenTemplate.vue'
 import Initiative from './Initiative.vue'
 import ToolStrip from './ToolStrip.vue'
 import StripRange from './StripRange.vue'
@@ -64,6 +65,9 @@ const {
   cancelPointer,
 } = interaction(api, canvas)
 const scene = computed(() => state.value!.scene)
+const sourceAsset = computed(() => state.value?.catalog.assets.find(a => a.id === draft.value?.asset))
+const templateMode = ref<'' | 'update' | 'copy'>('')
+watch(panel, () => { templateMode.value = '' })
 // Width the open notebook takes from the right edge; right-anchored panels move aside.
 const notesOffset = ref(0)
 const colors = ['#f8c763', '#ff8676', '#b79aff', '#83c8ff', '#67e3bb', '#ffffff', '#242927']
@@ -511,7 +515,8 @@ onBeforeUnmount(api.stop)
           <label>光源颜色<input type="color" v-model="draft.lightColor" /></label>
         </template>
         <template v-if="gm">
-          <label>队伍视野（格）<input type="number" min="0" max="100" v-model.number="draft.sight" /></label>
+          <label>视野距离（格）<input type="number" min="0" max="100" v-model.number="draft.sight" /></label>
+          <label>提供队伍视野<input type="checkbox" v-model="draft.shareVision" /></label>
           <label v-if="draft.sight"
             >视野角度 {{ draft.angle }}°<input type="range" min="1" max="360" v-model.number="draft.angle"
           /></label>
@@ -560,6 +565,14 @@ onBeforeUnmount(api.stop)
           <button title="移除资源" @click="draft.bars.splice(i, 1)"><Icon name="minus" /></button>
         </div>
         <button class="primary" @click="apply">保存棋子</button>
+        <div v-if="sourceAsset && state.canEdit && !state.preview" class="row">
+          <button v-if="state.libraryManager || sourceAsset.owner === state.uid" @click="templateMode = 'update'">
+            <Icon name="save" :size="15" />更新原模板
+          </button>
+          <button @click="templateMode = 'copy'"><Icon name="copy" :size="15" />另存为新模板</button>
+          <TokenTemplate v-if="templateMode" :api="api" :assets="[sourceAsset]" :piece="draft"
+            :save-as="templateMode === 'copy'" @close="templateMode = ''" />
+        </div>
       </section>
       <div v-if="state.canEdit && !state.preview" class="float history row">
         <button title="撤销" :disabled="!state.undo" @click="update({ op: 'undo' })">

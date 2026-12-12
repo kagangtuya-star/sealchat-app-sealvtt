@@ -267,7 +267,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       dim,
       lit,
       lightColor,
-      ...(gm.value ? { sight, angle, modifier, hidden, locked } : {}),
+      ...(gm.value ? { sight, angle, shareVision: t.shareVision, modifier, hidden, locked } : {}),
     })
     if (res) panel.value = ''
   }
