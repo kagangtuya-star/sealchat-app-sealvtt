@@ -163,8 +163,6 @@ onBeforeUnmount(() => {
         </label>
       </div>
       <div class="row">
-        <input type="color" aria-label="状态环" title="状态环" :value="patch.color ?? first.color"
-          @input="patch.color = ($event.target as HTMLInputElement).value" />
         <button v-for="[key, label, icon] in flags.slice(0, gm ? 3 : 1)" :key="key" type="button"
           :class="{ active: current(key), mixed: current(key) === undefined }"
           @click="patch[key] = !current(key)"><Icon :name="icon" :size="15" />{{ label }}</button>

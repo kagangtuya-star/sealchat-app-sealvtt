@@ -521,7 +521,6 @@ onBeforeUnmount(api.stop)
         <label>名称<input v-model="draft.name" maxlength="64" /></label>
         <label>文字标签<input v-model="draft.label" maxlength="64" /></label>
         <label>状态标记<input v-model="draft.mark" maxlength="16" /></label>
-        <label>状态环<input type="color" v-model="draft.color" /></label>
         <label
           >尺寸（格）<input type="number" step="any" min=".25" max="20" v-model.number="draft.size"
         /></label>

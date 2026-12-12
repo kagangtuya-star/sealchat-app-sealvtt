@@ -316,14 +316,20 @@ function drawFrame(c: Ctx, m: Mark, z: number, selected: boolean, grid: Grid, ca
     }, label, z, '#a3ffe1')
   }
 }
-export function pieceLayout(t: Piece, grid: Grid, z: number) {
+export function pieceLayout(t: Piece, grid: Grid, z: number, active = false) {
   const radius = t.size * grid.size * 0.46 * z
   const corner = Math.max(14, radius + 5)
-  const barWidth = Math.min(260, Math.max(104, radius * 2 + 32,
-    ...t.bars.map(b => `${b.name}  ${b.value} / ${b.max}`.length * 7.5 + 20)))
+  const barWidth = radius * 2
   const orbit = Math.max(radius, (t.effects?.length || 0) * 3.3)
-  const barTop = Math.max(corner + 7, orbit + (t.effects?.length ? 17 : 8))
-  return { radius, corner, barWidth, barTop, row: 21, orbit, markY: -Math.max(orbit + 12, corner) - 13 }
+  const ringEdge = t.ring === 'double' ? 4 : t.ring && t.ring !== 'none' ? 2 : 0
+  const edge = active ? (t.ring === 'double' ? 8 : 6) : ringEdge
+  const barTop = Math.max(radius + edge + 3, (t.effects?.length ?? 0) >= 2 ? orbit + 13 : 0)
+  const compact = barWidth < 54
+  const barHeight = compact ? barWidth * 0.12 : 18
+  const row = barHeight + (compact ? barWidth * 0.05 : 3)
+  const nameY = barTop + row * t.bars.length + 12
+  return { radius, corner, barWidth, barTop, barHeight, compact, row, nameY,
+    labelY: t.name ? nameY + 24 : nameY, orbit, markY: -Math.max(orbit + 12, corner) - 13 }
 }
 const glyphs = new Map<Effect, Path2D>()
 function badge(c: Ctx, key: Effect, x: number, y: number) {
@@ -365,7 +371,7 @@ function drawPiece(
   active: boolean,
   invalidate: () => void,
 ) {
-  const { radius, corner, barWidth, barTop, row, orbit, markY } = pieceLayout(t, grid, z)
+  const { radius, corner, barWidth, barTop, barHeight: h, compact, row, orbit, markY, nameY, labelY } = pieceLayout(t, grid, z, active)
   const r = radius / z,
     selected = over.selected.includes(t.id)
   const img = image(src, invalidate)
@@ -393,15 +399,30 @@ function drawPiece(
   c.rotate((t.rotation * Math.PI) / 180)
   if (img) c.drawImage(img, -r, -r, 2 * r, 2 * r)
   c.restore()
-  c.strokeStyle = t.color
-  c.lineWidth = 2.6 / z
-  c.stroke()
-  if (active || selected) {
-    c.strokeStyle = active ? '#ffce61' : '#fff'
+  if (t.ring && t.ring !== 'none') {
+    c.save()
+    c.strokeStyle = t.color
+    c.lineWidth = (t.ring === 'double' ? 1.5 : 3) / z
+    if (t.ring === 'dashed' || t.ring === 'dotted') {
+      const step = 2 * Math.PI * r / Math.max(6, Math.round(r * z * 2 * Math.PI / (t.ring === 'dashed' ? 14 : 7)))
+      c.lineCap = 'round'
+      const dash = t.ring === 'dashed' ? step / 2 : 0
+      c.setLineDash([dash, step - dash])
+    }
+    c.stroke()
+    if (t.ring === 'double') {
+      c.beginPath()
+      c.arc(0, 0, r + 3 / z, 0, 2 * Math.PI)
+      c.stroke()
+    }
+    c.restore()
+  }
+  if (active) {
+    c.strokeStyle = '#ffce61'
     c.lineWidth = 2 / z
     if (selected) c.setLineDash([6 / z, 4 / z])
     c.beginPath()
-    c.arc(0, 0, r + 5 / z, 0, Math.PI * 2)
+    c.arc(0, 0, r + (t.ring === 'double' ? 7 : 5) / z, 0, Math.PI * 2)
     c.stroke()
     c.setLineDash([])
   }
@@ -433,16 +454,20 @@ function drawPiece(
   c.textBaseline = 'middle'
   c.lineJoin = 'round'
   const left = -barWidth / 2
+  const inset = compact ? h * 0.16 : 1.5
   for (const bar of t.bars) {
-    const h = row - 3
     c.fillStyle = '#0d1312e8'
     c.beginPath()
     c.roundRect(left, y, barWidth, h, 4)
     c.fill()
     c.fillStyle = bar.color
     c.beginPath()
-    c.roundRect(left + 1.5, y + 1.5, Math.max(0, (barWidth - 3) * clamp(bar.value / bar.max, 0, 1)), h - 3, 3)
+    c.roundRect(left + inset, y + inset, (barWidth - 2 * inset) * clamp(bar.value / bar.max, 0, 1), h - 2 * inset, 3)
     c.fill()
+    if (compact) {
+      y += row
+      continue
+    }
     const value = `${bar.value} / ${bar.max}`
     c.strokeStyle = '#0d1312e0'
     c.lineWidth = 3
@@ -471,8 +496,8 @@ function drawPiece(
       [t.hidden ? '隐' : '', t.locked ? '锁' : '', t.mark].filter(Boolean).join(' '),
       1,
     )
-  tag(c, { x: 0, y: y + 12 }, t.name, 1)
-  if (t.label && t.label !== t.name) tag(c, { x: 0, y: y + 36 }, t.label, 1)
+  if (t.name) tag(c, { x: 0, y: nameY }, t.name, 1)
+  if (t.label && t.label !== t.name) tag(c, { x: 0, y: labelY }, t.label, 1)
   c.restore()
 }
 // The weather tint eases between targets; the scene redraws only while it is still moving.

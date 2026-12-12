@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import type { connection } from './connection'
-import { ancestors, managerFields, resolvePreset, tokenDefaults,
+import { ancestors, managerFields, resolvePreset, ringStyles, tokenDefaults,
   type Asset, type Piece, type TokenDefaults, type TokenFolder } from './model'
 import Icon from './Icon.vue'
 
@@ -27,7 +27,7 @@ type Key = keyof TokenDefaults
 type Field = [Key, string, string, number?, number?]
 const groups: [string, Field[]][] = [
   ['基础', [['size', '尺寸（格）', 'number', .25, 20], ['rotation', '旋转（°）', 'number', -360, 360],
-    ['layer', '层级', 'number', -999, 999], ['color', '状态环', 'color'],
+    ['layer', '层级', 'number', -999, 999], ['ring', '状态环', 'select'], ['color', '环颜色', 'color'],
     ['label', '文字标签', 'text'], ['mark', '状态标记', 'text']]],
   ['光照', [['lit', '携带光源', 'checkbox'], ['light', '明亮半径（格）', 'number', 0, 100],
     ['dim', '微光半径（格）', 'number', 0, 100], ['lightColor', '光源颜色', 'color']]],
@@ -38,7 +38,7 @@ const groups: [string, Field[]][] = [
 const keys = (Object.keys(tokenDefaults()) as Key[]).filter(k => manager || !managerFields.includes(k))
 const patch = ref<Partial<Record<Key, TokenDefaults[Key] | null>>>({})
 if (props.piece) {
-  for (const k of keys) patch.value[k] = props.piece[k]
+  for (const k of keys) patch.value[k] = k === 'ring' ? props.piece.ring ?? 'none' : props.piece[k]
   patch.value.bars = props.piece.bars.filter(b => manager || !b.private).map(b => ({ ...b, value: b.max }))
 }
 const parent = (t: Asset | TokenFolder) => props.saveAs
@@ -111,7 +111,11 @@ onMounted(() => dialog.value?.showModal())
               <div v-for="[k, text, type, min, max] in fields" :key="k" class="field">
                 <label>{{ text }}
                   <small v-if="type === 'color' && mixed(k)">多个值</small>
-                  <input :type="type" :aria-label="text" :min="min" :max="max" step="any"
+                  <select v-if="k === 'ring'" :value="mixed(k) ? '' : values[0].ring" @change="change(k, $event)">
+                    <option v-if="mixed(k)" disabled value="">多个值</option>
+                    <option v-for="(name, key) in ringStyles" :key="key" :value="key">{{ name }}</option>
+                  </select>
+                  <input v-else :type="type" :aria-label="text" :min="min" :max="max" step="any"
                     :maxlength="k === 'mark' ? 16 : 64" :placeholder="mixed(k) ? '多个值' : ''"
                     :required="type === 'number' && !mixed(k)" :indeterminate="mixed(k)"
                     :checked="type === 'checkbox' && !!values[0][k]" :value="mixed(k) && type !== 'color' ? '' : values[0][k]"

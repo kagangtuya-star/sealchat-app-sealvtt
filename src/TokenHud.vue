@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { clamp, effects, type Bar, type Effect, type Grid, type Piece } from './model'
+import { clamp, effects, ringStyles, type Bar, type Effect, type Grid, type Piece, type RingStyle } from './model'
 import { pieceLayout, type Camera, type Overlay } from './render'
 import type { QuickMenu } from './interaction'
 import type { connection } from './connection'
@@ -29,8 +29,20 @@ const multi = ids.length > 1
 const editable = computed(() => props.gm || tokens.value.every(t => !t.locked))
 const root = ref<HTMLElement>()
 const keys = Object.keys(effects) as Effect[]
-const palette = ref(false)
+const palette = ref<'effects' | 'rings' | ''>('')
 const palettes = ['#ff8676', '#83c8ff', '#67e3bb', '#f8c763', '#b79aff', '#ffffff']
+const ringColors = { 珊瑚红: '#ff7167', 金黄: '#ffcc55', 薄荷绿: '#66e2c1', 天蓝: '#63bcff', 紫罗兰: '#be92ff', 玫红: '#ff85bf' }
+const rings = (Object.keys(ringStyles) as RingStyle[]).filter(k => k !== 'none')
+const ringButton = ref<HTMLButtonElement>()
+const currentRing = computed(() => shared(t => t.ring && t.ring !== 'none' ? `${t.ring}:${t.color}` : 'none'))
+function closeRings() {
+  palette.value = ''
+  ringButton.value?.focus()
+}
+function applyRing(ring: RingStyle, color?: string) {
+  commit(t => (t.ring ?? 'none') === ring && (!color || t.color === color) ? undefined : color ? { ring, color } : { ring })
+  closeRings()
+}
 
 const frame = computed(() => {
   const { cam, over, grid } = props
@@ -51,9 +63,19 @@ const frame = computed(() => {
   // Keep the resource panel clear of the side columns on small tokens.
   const column = Math.max(4, props.gm ? 5 : 2)
   const reach = Math.max(height / 2 + 12, (column * 38 + (column - 1) * 7) / 2 + 8)
+  const panelWidth = 234, panelHeight = 188
+  const after = right + gx + 62, before = left - gx - 62 - panelWidth
+  const fitsRight = after + panelWidth + 8 <= window.innerWidth
+  const stacked = !fitsRight && before < 8
+  const ringX = stacked ? (left + right - panelWidth) / 2 : fitsRight ? after : before
+  const below = (top + bottom) / 2 + reach
+  const ringY = stacked
+    ? below + panelHeight + 8 <= window.innerHeight ? below : (top + bottom) / 2 - reach - panelHeight
+    : (top + bottom - panelHeight) / 2
   return {
     left: `${left - gx}px`, top: `${top - gy}px`, width: `${width}px`, height: `${height}px`,
     '--panel': `${Math.max(236, width)}px`, '--reach': `${reach}px`,
+    '--ring-x': `${ringX}px`, '--ring-y': `${ringY}px`,
   }
 })
 
@@ -141,7 +163,7 @@ const draft = ref('')
 let initial = ''
 function begin(key: string, value: unknown) {
   if (!editable.value) return
-  palette.value = false
+  palette.value = ''
   editing.value = key
   draft.value = initial = value === undefined ? '' : String(value)
   void nextTick(() => root.value?.querySelector<HTMLInputElement>('input.editing')?.select())
@@ -269,12 +291,15 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="first" ref="root" class="hud" :style="frame" @keydown.esc.stop="editing ? cancel() : emit('close')">
+  <div v-if="first" ref="root" class="hud" :style="frame"
+    @keydown.esc.stop="editing ? cancel() : palette === 'rings' ? closeRings() : emit('close')">
     <div class="hud-top">
       <span v-if="editing === 'name'" class="pill title"><input class="editing" v-model="draft" maxlength="64"
         aria-label="名称" @keydown.enter.prevent="save" @blur="save" /></span>
-      <button v-else class="pill title" :disabled="multi || !editable" title="点击修改名称"
+      <button v-else-if="name" class="pill title" :disabled="multi || !editable" title="点击修改名称"
         @click="begin('name', first.name)">{{ name }}<Icon v-if="!editable" name="lock" :size="12" /></button>
+      <button v-else-if="editable" class="pill empty" title="添加名称" aria-label="添加名称"
+        @click="begin('name', '')"><Icon name="pencil" :size="14" /></button>
       <span v-if="editing === 'mark'" class="pill"><Icon name="flag" :size="13" /><input class="editing" v-model="draft"
         maxlength="16" placeholder="文字标记" aria-label="文字标记" @keydown.enter.prevent="save" @blur="save" /></span>
       <button v-else-if="editable || mark" class="pill" :class="{ empty: !mark }" title="文字标记（头顶短标签）"
@@ -293,6 +318,9 @@ onBeforeUnmount(() => {
       <button class="hud-btn" :title="multi ? '批量表单（更多字段）' : '完整属性'" :disabled="!editable"
         @click="multi ? emit('form') : emit('inspect')"><Icon name="settings" :size="19" /></button>
       <button class="hud-btn" title="复制" :disabled="!editable" @click="emit('batch', 'copy')"><Icon name="copy" :size="18" /></button>
+      <button v-if="gm" class="hud-btn" :class="{ on: all('locked'), part: !all('locked') && some('locked') }"
+        :aria-pressed="all('locked')" title="锁定" @click="flip('locked')">
+        <Icon :name="all('locked') ? 'lock' : 'lock-open'" :size="18" /></button>
       <button class="hud-btn danger" title="删除" :disabled="!editable" @click="emit('batch', 'remove')"><Icon name="trash-2" :size="18" /></button>
     </div>
 
@@ -300,18 +328,35 @@ onBeforeUnmount(() => {
       <button v-if="gm" class="hud-btn" :class="{ on: all('hidden'), part: !all('hidden') && some('hidden') }"
         :aria-pressed="all('hidden')" title="对玩家隐藏" @click="flip('hidden')">
         <Icon :name="all('hidden') ? 'eye-off' : 'eye'" :size="19" /></button>
-      <button class="hud-btn" :class="{ on: palette }" :aria-expanded="palette" title="状态效果" :disabled="!editable"
-        @click="palette = !palette"><Icon name="sparkles" :size="19" /></button>
+      <button class="hud-btn" :class="{ on: palette === 'effects' }" :aria-expanded="palette === 'effects'" title="状态效果" :disabled="!editable"
+        @click="palette = palette === 'effects' ? '' : 'effects'"><Icon name="sparkles" :size="19" /></button>
       <button v-if="gm" class="hud-btn" :class="{ on: fighting }" :aria-pressed="fighting"
         :title="fighting ? '移出先攻' : '加入先攻'" @click="initiative"><Icon name="swords" :size="19" /></button>
-      <button v-if="gm" class="hud-btn" :class="{ on: all('locked'), part: !all('locked') && some('locked') }"
-        :aria-pressed="all('locked')" title="锁定" @click="flip('locked')">
-        <Icon :name="all('locked') ? 'lock' : 'lock-open'" :size="18" /></button>
+      <button ref="ringButton" class="hud-btn" :class="{ on: palette === 'rings', part: currentRing === undefined }"
+        :aria-expanded="palette === 'rings'" title="状态环" :disabled="!editable"
+        @click="palette = palette === 'rings' ? '' : 'rings'">
+        <span v-if="currentRing && currentRing !== 'none'" class="ring" :class="first.ring" :style="{ color: first.color }" />
+        <Icon v-else name="circle" :size="21" />
+      </button>
       <button class="hud-btn" :class="{ on: all('lit'), part: !all('lit') && some('lit') }" :aria-pressed="all('lit')"
         title="携带光源" :disabled="!editable" @click="flip('lit')"><Icon name="sun" :size="19" /></button>
     </div>
 
-    <div v-if="palette" class="hud-effects" role="group" aria-label="状态效果">
+    <div v-if="palette === 'rings' && editable" class="hud-rings" role="group" aria-label="状态环">
+      <div class="ring-head">
+        <strong>状态环</strong>
+        <button title="移除状态环" :disabled="currentRing === 'none'" @click="applyRing('none')"><Icon name="ban" :size="14" />无环</button>
+        <button title="关闭状态环面板" @click="closeRings"><Icon name="x" :size="16" /></button>
+      </div>
+      <template v-for="ring in rings" :key="ring">
+        <button v-for="(color, label) in ringColors" :key="color" :title="`${label} · ${ringStyles[ring]}`"
+          :aria-label="`${label} · ${ringStyles[ring]}`" :aria-pressed="currentRing === `${ring}:${color}`"
+          @click="applyRing(ring, color)">
+          <span class="ring" :class="ring" :style="{ color }" />
+        </button>
+      </template>
+    </div>
+    <div v-if="palette === 'effects'" class="hud-effects" role="group" aria-label="状态效果">
       <button v-for="key in keys" :key="key" :title="effects[key][0]" :aria-label="effects[key][0]"
         :aria-pressed="hasEffect(key)" :class="{ on: hasEffect(key), part: partEffect(key) }"
         :style="{ '--effect': effects[key][1] }" @click="toggleEffect(key)"><Icon :name="key" :size="20" /></button>
@@ -499,6 +544,38 @@ onBeforeUnmount(() => {
 .hud-bar input.num { width: 74px; }
 .hud-foot { display: flex; gap: 5px; width: 100%; justify-content: center; }
 .hud-foot .grow { flex: 1; justify-content: center; }
+.hud-rings {
+  position: fixed;
+  z-index: 1;
+  --width: min(234px, 100vw - 16px);
+  width: var(--width);
+  left: clamp(8px, var(--ring-x), 100vw - var(--width) - 8px);
+  top: clamp(8px, var(--ring-y), 100dvh - 196px);
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--hud-edge);
+  border-radius: 8px;
+  background: #121817fa;
+  box-shadow: 0 4px 16px #0009;
+}
+.ring-head { grid-column: 1 / -1; display: flex; align-items: center; padding-left: 6px; }
+.ring-head strong { margin-right: auto; font-size: 13px; }
+.hud-rings button { height: 34px; padding: 0; border: 1px solid transparent; background: transparent; }
+.ring-head button { height: 30px; padding: 0 6px; font-size: 12px; gap: 4px; }
+.hud-rings button:hover:not(:disabled), .hud-rings button:focus-visible { background: #ffffff18; }
+.hud-rings button[aria-pressed=true] { border-color: var(--mint); background: #66e2c11c; }
+.ring { display: block; width: 20px; height: 20px; border: 2px solid; border-radius: 50%; }
+.ring.double { border: 4px double; width: 22px; height: 22px; }
+.ring.dashed { border-style: dashed; }
+.ring.dotted { border-style: dotted; }
+@media (prefers-reduced-motion: no-preference) {
+  .hud-rings { animation: slide-in 130ms ease-out; }
+  @keyframes slide-in { from { opacity: 0; transform: translateX(-8px); } }
+}
 .hud-effects {
   position: absolute;
   top: 50%;

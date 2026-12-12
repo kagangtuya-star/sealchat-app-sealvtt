@@ -229,7 +229,6 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     const {
       name,
       label,
-      color,
       size,
       rotation,
       layer,
@@ -248,7 +247,6 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     const res = await patch(t, {
       name,
       label,
-      color,
       size,
       rotation,
       layer,
@@ -325,13 +323,12 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   function tokenHit(p: Point): TokenHit | undefined {
     for (const t of [...state.value!.scene.pieces].reverse().sort((a, b) => b.layer - a.layer)) {
       const dx = (p.x - t.x) * cam.z, dy = (p.y - t.y) * cam.z
-      const { radius, barTop, barWidth, row, markY } = pieceLayout(t, grid.value, cam.z)
+      const { radius, barTop, barWidth, row, markY, labelY } = pieceLayout(t, grid.value, cam.z, state.value!.scene.battle.current === t.id)
       if (Math.hypot(dx, dy) <= radius + 2) return { t }
       const bar = Math.floor((dy - barTop) / row)
       if (Math.abs(dx) <= barWidth / 2 && bar >= 0 && bar < t.bars.length) return { t, bar }
-      const labelY = barTop + row * t.bars.length + 12
       if (Math.abs(dx) <= Math.max(32, radius)) {
-        if (t.label && Math.abs(dy - labelY) < 11) return { t, field: 'label' }
+        if (t.label && t.label !== t.name && Math.abs(dy - labelY) < 11) return { t, field: 'label' }
         if (t.mark && Math.abs(dy - markY) < 11) return { t, field: 'mark' }
       }
     }
