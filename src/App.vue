@@ -1,0 +1,598 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, computed, reactive, watch } from 'vue'
+import { connection } from './connection'
+import { interaction, tools, choices } from './interaction'
+import { libraryDrag, url } from './assets'
+import { getDurationHMS, getHMSDuration } from './legacy/helpers/timer'
+import Icon from './Icon.vue'
+import Library from './Library.vue'
+import Initiative from './Initiative.vue'
+import ToolStrip from './ToolStrip.vue'
+import StripRange from './StripRange.vue'
+import MapText from './MapText.vue'
+import { fontSize } from './markGeometry'
+import QuickEdit from './QuickEdit.vue'
+import TokenHud from './TokenHud.vue'
+import TurnMarker from './TurnMarker.vue'
+import WeatherStrip from './WeatherStrip.vue'
+import { weatherPresetGroups, weatherPresets, weatherSeed } from './model'
+import { weatherEngine, type WeatherPrefs } from './weather'
+import { tooltips } from './tooltip'
+const api = connection()
+const { state, message, connected, members, update, tell } = api
+const canvas = ref<HTMLCanvasElement>()
+const weatherCanvas = ref<HTMLCanvasElement>()
+const {
+  gm,
+  cam,
+  over,
+  tool,
+  mode,
+  panel,
+  menu,
+  draft,
+  finishText,
+  changeStyle,
+  ink,
+  selected,
+  grid,
+  openForm,
+  editCaption,
+  finishCaption,
+  choose,
+  resetWeather,
+  saveWeather,
+  weatherDirty,
+  spawn,
+  batch,
+  inspect,
+  apply,
+  finish,
+  down,
+  move,
+  up,
+  dbl,
+  selectedMark,
+  deleteMark,
+  zoom,
+  fit,
+  locate,
+  signal,
+  world,
+  center,
+  cancelPointer,
+} = interaction(api, canvas)
+const scene = computed(() => state.value!.scene)
+const colors = ['#f8c763', '#ff8676', '#b79aff', '#83c8ff', '#67e3bb', '#ffffff', '#242927']
+const visibleTools = computed(() => (gm.value ? tools : tools.slice(0, 6)))
+const floating = computed(() => choices[tool.value] || tool.value === 'measure' || tool.value === 'weather' || selectedMark.value)
+const style = computed(() => selectedMark.value || ink)
+const shape = computed(() => selectedMark.value?.kind || mode.value)
+const captionField = computed(() => selectedMark.value
+  ? !!selectedMark.value.template : tool.value === 'cone' && mode.value !== 'moveMark')
+const labelMode = computed(() => ['text', 'note'].includes(shape.value))
+const filled = computed(() => selectedMark.value?.fill ?? (tool.value === 'cone' ? ink.templateFill : ink.fill))
+const strokes = [['solid', '实线'], ['dashed', '虚线'], ['dotted', '点线']] as const
+const confirm = ref('')
+const now = ref(Date.now()),
+  minutes = ref(5)
+const remaining = computed(() => {
+  const duration = getDurationHMS(Math.max(0, (scene.value.timer || 0) - now.value))
+  return [duration.hour, duration.minute, duration.second].map((n) => String(n).padStart(2, '0')).join(':')
+})
+const clock = window.setInterval(() => (now.value = Date.now()), 1000)
+onBeforeUnmount(() => clearInterval(clock))
+function open(name: string) {
+  const close = panel.value === name
+  choose('select')
+  panel.value = close ? '' : name
+}
+function gather() {
+  signal('focus', world(center()))
+  tell('已召集频道成员')
+}
+function addToken(asset: string | string[]) {
+  void spawn(asset)
+  panel.value = ''
+}
+function join() {
+  menu.value = undefined
+  void update({ op: 'battle', action: 'join', ids: selected.value.map((t) => t.id) })
+}
+async function saveGrid() {
+  if (await update({ op: 'grid', grid: over.grid })) choose('select')
+}
+function light(field: 'dynamic' | 'dark') {
+  void update({
+    op: 'lighting',
+    dynamic: scene.value.dynamic,
+    dark: scene.value.dark,
+    [field]: !scene.value[field],
+  })
+}
+function danger(op: string) {
+  if (confirm.value === op) {
+    void update({ op })
+    confirm.value = ''
+  } else confirm.value = op
+}
+function drop(e: DragEvent) {
+  // The library sends every selected piece as JSON; plain text carries a single id.
+  let ids: string[] = []
+  try {
+    ids = JSON.parse(e.dataTransfer?.getData(libraryDrag) || '[]')
+  } catch {}
+  const single = e.dataTransfer?.getData('text/plain')
+  if (!ids.length && single) ids = [single]
+  const s = state.value
+  ids = ids.filter((id) => s?.catalog.assets.some((a) => a.id === id))
+  if (ids.length && s?.canEdit && !s.preview) {
+    void spawn(ids.length > 1 ? ids : ids[0], world({ x: e.clientX, y: e.clientY }))
+    panel.value = ''
+  }
+}
+function options(sub: string) {
+  choose(tool.value, sub)
+  if (sub === 'paint') ink.width = 18
+  else if (sub === 'brush') ink.width = 4
+}
+// Personal display settings for weather; they never touch the shared scene.
+const prefsKey = 'sealchat-vtt.weather'
+function loadPrefs(): WeatherPrefs {
+  const fallback: WeatherPrefs = { enabled: true, quality: 1, reduceFlash: false }
+  try {
+    const saved = JSON.parse(localStorage.getItem(prefsKey) || '{}')
+    return {
+      enabled: saved.enabled !== false,
+      quality: [0, 1, 2].includes(saved.quality) ? saved.quality : 1,
+      reduceFlash: saved.reduceFlash === true,
+    }
+  } catch {
+    return fallback
+  }
+}
+const prefs = reactive(loadPrefs())
+watch(prefs, (v) => {
+  try {
+    localStorage.setItem(prefsKey, JSON.stringify(v))
+  } catch {
+    // Storage may be blocked inside the embed; the setting then lasts for this session only.
+  }
+})
+const weatherOn = computed(() => !!state.value?.scene.weather?.on && !!state.value.scene.weather.layers.length)
+let engine: ReturnType<typeof weatherEngine> | undefined
+function weatherSource() {
+  const s = state.value
+  if (!s) return
+  const weather = over.weather || s.scene.weather
+  const omniscient = s.gm && !s.preview
+  return {
+    weather,
+    cam,
+    board: s.board,
+    mask: !omniscient && weather?.hideUnexplored && s.mask ? s.mask : undefined,
+    prefs,
+    // Precision tools keep their lines and labels readable through heavy weather.
+    dim: ['measure', 'brush', 'cone'].includes(tool.value) ? 0.4 : 1,
+  }
+}
+watch([() => state.value?.scene.weather, () => over.weather, () => state.value?.board.id, prefs], () => engine?.wake(),
+  { deep: true })
+let thunderAt = 0
+function thunder() {
+  const s = state.value
+  if (!s || Date.now() - thunderAt < 1500) return
+  thunderAt = Date.now()
+  const seed = weatherSeed()
+  engine?.thunder(seed)
+  api.send({ op: 'signal', kind: 'thunder', x: s.board.width / 2, y: s.board.height / 2, seed })
+}
+// Signals stay in `live` for a moment; play each thunder once.
+const heard = new Set<string>()
+watch(api.live, (v) => {
+  for (const s of v.signals)
+    if (s.kind === 'thunder' && !heard.has(s.nonce)) {
+      heard.add(s.nonce)
+      if (heard.size > 32) heard.delete(heard.values().next().value!)
+      engine?.thunder(s.seed)
+    }
+})
+function preset(e: Event) {
+  const el = e.target as HTMLSelectElement
+  const p = weatherPresets[Number(el.value)]
+  el.value = ''
+  if (p && over.weather) {
+    Object.assign(over.weather, JSON.parse(JSON.stringify({ layers: p.layers, wind: p.wind, tint: p.tint })), { on: true })
+    tell(`已载入预设「${p.name}」，点击勾号应用`)
+  }
+}
+// A new fog/cloud pattern is only sent with an explicit reshape, then kept until the next one.
+let reseed = false
+function reshape() {
+  if (over.weather) over.weather.seed = weatherSeed()
+  reseed = true
+}
+async function applyWeather() {
+  const ok = await saveWeather(reseed)
+  if (ok) reseed = false
+}
+watch(tool, () => (reseed = false))
+let stopTips: (() => void) | undefined
+onMounted(() => {
+  engine = weatherEngine(weatherCanvas.value!, weatherSource)
+  engine.wake()
+  stopTips = tooltips(document.body)
+})
+onBeforeUnmount(() => {
+  engine?.destroy()
+  stopTips?.()
+})
+onMounted(api.start)
+onBeforeUnmount(api.stop)
+</script>
+<template>
+  <main @contextmenu.prevent>
+    <canvas
+      v-show="state"
+      ref="canvas"
+      aria-label="地图画布"
+      :class="{ pan: tool === 'pan', draw: tool !== 'select' && tool !== 'pan', hover: over.hover }"
+      @pointerdown="down"
+      @pointermove="move"
+      @pointerup="up"
+      @pointercancel="cancelPointer"
+      @dblclick="dbl"
+      @wheel.prevent="zoom(Math.exp(-$event.deltaY * 0.0015), { x: $event.clientX, y: $event.clientY })"
+      @dragover.prevent
+      @drop.prevent="drop"
+    />
+    <canvas v-show="state" ref="weatherCanvas" class="weather" aria-hidden="true" />
+    <div v-if="!state" class="status float">
+      {{ message || '正在连接 SealChat…' }}<button v-if="message" @click="api.start">重连</button>
+    </div>
+    <template v-else>
+      <TurnMarker :state="state" :cam="cam" :over="over" :grid="grid" />
+      <div class="float board row">
+        <button :disabled="!gm" @click="open('maps')" title="地图库">
+          <Icon name="map" /><strong>{{ state.board.name }}</strong
+          ><Icon v-if="gm" name="chevron-down" :size="14" />
+        </button>
+        <button v-if="gm" title="网格设置" @click="choose('grid')">
+          <Icon name="settings" :size="16" />
+        </button>
+      </div>
+      <Initiative :key="state.board.id + state.preview" :state="state" @edit="update" @locate="locate" />
+      <div class="float presence row">
+        <button title="在线成员" @click="open('members')" class="faces">
+          <span v-for="m in members.slice(0, 3)" :key="m.userId" class="avatar" :title="m.displayName">
+            {{ Array.from(m.displayName?.trim() || m.userId || '?')[0] }}
+            <img v-if="m.avatar" :key="m.avatar" :src="m.avatar" alt="" hidden
+              @load="($event.target as HTMLImageElement).hidden = false"
+              @error="($event.target as HTMLImageElement).hidden = true" />
+          </span>
+          <span v-if="members.length > 3">+{{ members.length - 3 }}</span
+          ><i :class="{ offline: !connected }" />
+        </button>
+        <button
+          v-if="gm"
+          title="召集视角"
+          @click="gather"
+        >
+          <Icon name="focus" />
+        </button>
+        <button
+          v-if="state.gm"
+          title="玩家视角"
+          :class="{ active: state.preview }"
+          @click="api.togglePreview"
+        >
+          <Icon :name="state.preview ? 'eye-off' : 'eye'" />{{ state.preview ? '退出预览' : '' }}
+        </button>
+      </div>
+      <div v-if="panel === 'members'" class="float inspector members">
+        <div class="row">
+          <b>在线成员 · {{ members.length }}</b
+          ><button title="关闭" @click="panel = ''"><Icon name="x" /></button>
+        </div>
+        <div v-for="m in members" :key="m.userId" class="row">
+          {{ m.displayName }}<small v-if="m.userId === state.uid">我</small>
+        </div>
+        <label>彩色光标<input type="checkbox" v-model="over.cursors" /></label>
+        <label>天气显示<input type="checkbox" v-model="prefs.enabled" /></label>
+        <template v-if="prefs.enabled">
+          <label>天气画质<select v-model.number="prefs.quality" aria-label="天气画质">
+            <option :value="0">低</option>
+            <option :value="1">中</option>
+            <option :value="2">高</option>
+          </select></label>
+          <label>减少闪烁<input type="checkbox" v-model="prefs.reduceFlash" /></label>
+        </template>
+        <template v-if="gm">
+          <label>倒计时（分钟）<input type="number" v-model.number="minutes" min="1" max="1440" /></label>
+          <button
+            @click="
+              update({
+                op: 'timer',
+                ms: scene.timer ? 0 : getHMSDuration({ hour: 0, minute: minutes, second: 0 }),
+              })
+            "
+          >
+            <Icon name="timer" />{{ scene.timer ? '清除计时' : '开始计时' }}
+          </button>
+        </template>
+      </div>
+      <button v-if="scene.timer" class="float clock" @click="open('members')">
+        <Icon name="timer" />{{ remaining }}
+      </button>
+      <nav v-if="state.canEdit && !state.preview" class="float tools">
+        <button
+          v-for="[id, icon, label] in visibleTools"
+          :key="id"
+          :title="label"
+          :aria-label="label"
+          :class="{ active: tool === id, flagged: id === 'weather' && weatherOn }"
+          @click="choose(tool === id ? 'select' : id)"
+        >
+          <Icon :name="icon" :size="20" />
+        </button>
+      </nav>
+      <MapText v-if="over.editing" :mark="over.editing" :cam="cam"
+        @text="over.editing.text = $event" @finish="finishText" />
+      <ToolStrip v-if="floating && !state.preview" :tool="tool" :mode="mode"
+        :selected="!!selectedMark" :combat="!!scene.battle.ids.length" @choose="options"
+        @close="choose('select')" @remove="deleteMark" @finish="finish">
+        <template #actions>
+          <input v-if="captionField && !over.editing" :key="selectedMark?.id || 'next'" class="template-label"
+            maxlength="32" :placeholder="selectedMark ? '模板标签' : '标签（绘制前填写）'"
+            :title="selectedMark ? '所选模板的标签，回车保存' : '下一个范围模板的标签'" aria-label="模板标签"
+            :value="selectedMark ? selectedMark.text : ink.caption"
+            @input="editCaption(($event.target as HTMLInputElement).value)"
+            @keydown.enter="($event.target as HTMLInputElement).blur()" @change="finishCaption()" />
+          <button v-if="tool === 'measure'" title="清除路径" aria-label="清除路径" @click="over.measure = []"><Icon name="eraser" /></button>
+          <template v-if="selectedMark && !over.editing">
+            <button v-if="labelMode" title="编辑文本" aria-label="编辑文本"
+              @click="over.editing = { ...selectedMark }"><Icon name="square-pen" /></button>
+            <button class="angle" title="重置旋转" aria-label="重置旋转" @click="changeStyle({ rotation: 0 })">
+              <Icon name="rotate-ccw" :size="15" />{{ Math.round(selectedMark.rotation || 0) % 360 }}°
+            </button>
+          </template>
+          <template v-if="tool === 'weather' && over.weather">
+            <select class="weather-preset" title="天气预设" aria-label="天气预设" @change="preset">
+              <option value="">预设…</option>
+              <optgroup v-for="group in weatherPresetGroups" :key="group" :label="group">
+                <template v-for="(p, i) in weatherPresets" :key="p.name">
+                  <option v-if="p.group === group" :value="i">{{ p.name }}</option>
+                </template>
+              </optgroup>
+            </select>
+            <button title="打雷（全频道同步）" aria-label="打雷" @click="thunder"><Icon name="zap" /></button>
+            <button :title="over.weather.on ? '暂停天气' : '启用天气'" :aria-label="over.weather.on ? '暂停天气' : '启用天气'"
+              :aria-pressed="over.weather.on" :class="{ active: over.weather.on }" @click="over.weather.on = !over.weather.on">
+              <Icon name="power" />
+            </button>
+            <button title="重新生成雾与云影形状" aria-label="重新生成雾与云影形状" @click="reshape"><Icon name="shuffle" /></button>
+            <button title="还原为已应用的天气" aria-label="还原为已应用的天气" :disabled="!weatherDirty()" @click="resetWeather">
+              <Icon name="rotate-ccw" />
+            </button>
+            <button class="primary" title="应用到本频道" aria-label="应用到本频道" @click="applyWeather"><Icon name="check" /></button>
+          </template>
+          <template v-if="tool === 'grid'">
+            <button v-if="state.libraryManager" title="将已保存网格设为默认" aria-label="将已保存网格设为默认"
+              @click="update({ op: 'template', id: state.board.id }).then((r) => r && tell('已更新地图默认网格'))">
+              <Icon name="save" />
+            </button>
+            <button class="primary" title="保存网格" aria-label="保存网格" @click="saveGrid"><Icon name="check" /></button>
+          </template>
+        </template>
+        <WeatherStrip v-if="tool === 'weather' && over.weather" :key="state.board.id" :weather="over.weather" />
+        <template v-if="tool === 'grid' && over.grid">
+          <div class="settings-group grid-fields">
+            <select title="网格" aria-label="网格" v-model="over.grid.type">
+              <option value="square">方格</option>
+              <option value="hexVertical">纵六角</option>
+              <option value="hexHorizontal">横六角</option>
+              <option value="none">无网格</option>
+            </select>
+            <label title="格宽 px"><Icon name="grid-2x2" :size="15" />
+              <input aria-label="格宽 px" type="number" v-model.number="over.grid.size" min="8" max="1024" step="0.1" /></label>
+            <label title="水平偏移"><Icon name="move-horizontal" :size="15" />
+              <input aria-label="水平偏移" type="number" v-model.number="over.grid.x" /></label>
+            <label title="垂直偏移"><Icon name="move-vertical" :size="15" />
+              <input aria-label="垂直偏移" type="number" v-model.number="over.grid.y" /></label>
+            <button title="吸附" aria-label="吸附" :aria-pressed="over.grid.snap" :class="{ active: over.grid.snap }"
+              @click="over.grid.snap = !over.grid.snap"><Icon name="magnet" /></button>
+            <input title="线色" aria-label="线色" type="color" v-model="over.grid.color" />
+          </div>
+          <div class="settings-group grid-fields">
+            <label title="每格距离"><Icon name="ruler" :size="15" />
+              <input aria-label="每格距离" type="number" min=".01" v-model.number="over.grid.distance" /></label>
+            <input title="单位" aria-label="单位" v-model="over.grid.unit" maxlength="12" />
+            <select title="测距" aria-label="测距" v-model="over.grid.metric">
+              <option value="chebyshev">对角一格</option>
+              <option value="alternating">交替对角线</option>
+              <option value="manhattan">逐格</option>
+              <option value="euclidean">直线</option>
+            </select>
+            <StripRange label="网格不透明度" icon="contrast" :min="0" :max="100" percent
+              :value="over.grid.opacity * 100" @change="over.grid.opacity = $event / 100" />
+          </div>
+        </template>
+        <div v-if="selectedMark || ['brush', 'cone', 'light'].includes(tool)" class="swatches">
+          <button v-for="color in colors" :key="color" :title="color" :aria-label="color"
+            :style="{ background: color }" :class="{ chosen: color === style.color }"
+            @click="changeStyle({ color })" />
+          <label class="picker" title="自定颜色">
+            <Icon name="pipette" :size="16" />
+            <input aria-label="自定颜色" type="color" :value="style.color"
+              @input="changeStyle({ color: ($event.target as HTMLInputElement).value }, true)"
+              @change="changeStyle({ color: ($event.target as HTMLInputElement).value })" />
+          </label>
+        </div>
+        <template v-if="selectedMark || ['brush', 'cone'].includes(tool)">
+          <div class="settings-group stroke-options">
+            <template v-if="!labelMode">
+              <button v-for="[value, name] in strokes" :key="value" :title="name" :aria-label="name"
+                :class="{ active: style.dash === value }" :aria-pressed="style.dash === value" @click="changeStyle({ dash: value })">
+                <span class="stroke" :style="{ borderTopStyle: value }" />
+              </button>
+              <button v-if="!['line', 'arrow', 'beam'].includes(shape)" title="填充" aria-label="填充"
+                :class="{ active: filled }" :aria-pressed="filled" @click="changeStyle({ fill: !filled })">
+                <Icon name="paint-bucket" :size="16" />
+              </button>
+            </template>
+            <button title="正片叠底" aria-label="正片叠底" :aria-pressed="!!style.blend"
+              :class="{ active: style.blend }" @click="changeStyle({ blend: !style.blend })"><Icon name="blend" :size="16" /></button>
+          </div>
+          <div class="settings-group sliders">
+            <StripRange v-if="labelMode" label="字号" icon="type" :min="6" :max="Math.max(100, style.fontSize || 0)"
+              :value="selectedMark ? fontSize(selectedMark) : ink.fontSize"
+              @change="(fontSize, preview) => changeStyle({ fontSize }, preview)" />
+            <StripRange v-else label="线宽" icon="paintbrush" :min="1" :max="48" :value="style.width"
+              @change="(width, preview) => changeStyle({ width }, preview)" />
+            <StripRange label="不透明度" icon="contrast" :min="5" :max="100" percent :value="(style.opacity ?? 1) * 100"
+              @change="(v, preview) => changeStyle({ opacity: v / 100 }, preview)" />
+          </div>
+        </template>
+        <template v-if="tool === 'fog'">
+          <StripRange v-if="mode.endsWith('Brush')" label="迷雾笔刷" icon="paintbrush" :min="15" :max="400"
+            :value="ink.brush" @change="ink.brush = $event" />
+          <button title="遮盖全图" aria-label="遮盖全图" @click="update({ op: 'draw', mark: {
+            kind: 'fog', color: '#080c13', width: 2, points: [{ x: 0, y: 0 }, { x: state.board.width, y: state.board.height }],
+          } })"><Icon name="cloud-fog" /></button>
+          <button class="danger" aria-label="清除手动迷雾" :title="confirm === 'clearFog' ? '确认清除' : '清除手动迷雾'" @click="danger('clearFog')">
+            <Icon :name="confirm === 'clearFog' ? 'check' : 'cloud-off'" />
+          </button>
+        </template>
+        <template v-if="tool === 'light' || tool === 'fog'">
+          <button title="动态视野" aria-label="动态视野" :aria-pressed="scene.dynamic" :class="{ active: scene.dynamic }"
+            @click="light('dynamic')"><Icon name="scan-eye" /></button>
+          <button v-if="scene.dynamic" title="仅光源照明" aria-label="仅光源照明" :aria-pressed="scene.dark"
+            :class="{ active: scene.dark }" @click="light('dark')"><Icon name="sun-moon" /></button>
+          <button class="danger" :title="confirm === 'reset' ? '确认重置' : '重置探索记忆'" aria-label="重置探索记忆" @click="danger('reset')">
+            <Icon :name="confirm === 'reset' ? 'check' : 'rotate-ccw'" />
+          </button>
+        </template>
+      </ToolStrip>
+      <TokenHud v-if="menu && !menu.form && selected.length && !state.preview" :key="menu.tokens.map((t) => t.id).join()"
+        :menu="menu" :gm="gm" :api="api" :cam="cam" :over="over" :grid="grid"
+        @form="openForm" @inspect="inspect()" @batch="batch($event)" @close="menu = undefined" />
+      <QuickEdit v-if="menu?.form && selected.length && !state.preview" :menu="menu" :gm="gm" :api="api"
+        @join="join" @inspect="inspect()" @batch="batch($event, menu.tokens)" @close="menu = undefined" />
+      <section
+        v-if="panel === 'piece' && draft && selected.some((t) => t.id === draft?.id)"
+        class="float inspector right"
+      >
+        <div class="row">
+          <img
+            class="avatar"
+            :src="url(state.catalog.assets.find((a) => a.id === draft?.asset))"
+            alt=""
+          /><strong class="grow">棋子属性</strong
+          ><button title="关闭" @click="panel = ''"><Icon name="x" /></button>
+        </div>
+        <label>名称<input v-model="draft.name" maxlength="64" /></label>
+        <label>文字标签<input v-model="draft.label" maxlength="64" /></label>
+        <label>状态标记<input v-model="draft.mark" maxlength="16" /></label>
+        <label>状态环<input type="color" v-model="draft.color" /></label>
+        <label
+          >尺寸（格）<input type="number" step="any" min=".25" max="20" v-model.number="draft.size"
+        /></label>
+        <label
+          >角度 {{ draft.rotation }}°<input type="range" min="-180" max="180" v-model.number="draft.rotation"
+        /></label>
+        <label>层级<input type="number" v-model.number="draft.layer" /></label>
+        <label>携带光源<input type="checkbox" v-model="draft.lit" /></label>
+        <template v-if="draft.lit">
+          <label>明亮半径（格）<input type="number" v-model.number="draft.light" min="0" max="100" /></label>
+          <label>微光半径（格）<input type="number" v-model.number="draft.dim" min="0" max="100" /></label>
+          <label>光源颜色<input type="color" v-model="draft.lightColor" /></label>
+        </template>
+        <template v-if="gm">
+          <label>队伍视野（格）<input type="number" min="0" max="100" v-model.number="draft.sight" /></label>
+          <label v-if="draft.sight"
+            >视野角度 {{ draft.angle }}°<input type="range" min="1" max="360" v-model.number="draft.angle"
+          /></label>
+          <label>先攻修正<input type="number" v-model.number="draft.modifier" /></label>
+          <div class="row">
+            <label>锁定<input type="checkbox" v-model="draft.locked" /></label
+            ><label>隐藏<input type="checkbox" v-model="draft.hidden" /></label>
+          </div>
+        </template>
+        <div class="row">
+          资源条<button
+            title="添加资源"
+            :disabled="draft.bars.length >= 6"
+            @click="
+              draft.bars.push({
+                name: ['HP', 'MP', '护盾'][draft.bars.length] || '资源',
+                value: 10,
+                max: 10,
+                color: colors[(draft.bars.length + 1) % colors.length],
+              })
+            "
+          >
+            <Icon name="plus" />
+          </button>
+        </div>
+        <div class="row bars" v-for="(bar, i) in draft.bars" :key="i">
+          <input type="color" v-model="bar.color" aria-label="资源颜色" /><input
+            v-model="bar.name"
+            maxlength="16"
+            aria-label="资源名"
+          />
+          <input type="number" v-model.number="bar.value" aria-label="当前值" />/<input
+            type="number"
+            min="1"
+            v-model.number="bar.max"
+            aria-label="最大值"
+          />
+          <button
+            v-if="gm"
+            title="仅 GM 可见"
+            :class="{ active: bar.private }"
+            @click="bar.private = !bar.private"
+          >
+            <Icon :name="bar.private ? 'eye-off' : 'eye'" :size="14" />
+          </button>
+          <button title="移除资源" @click="draft.bars.splice(i, 1)"><Icon name="minus" /></button>
+        </div>
+        <button class="primary" @click="apply">保存棋子</button>
+      </section>
+      <div v-if="state.canEdit && !state.preview" class="float history row">
+        <button title="撤销" :disabled="!state.undo" @click="update({ op: 'undo' })">
+          <Icon name="undo-2" />
+        </button>
+        <button title="重做" :disabled="!state.redo" @click="update({ op: 'redo' })">
+          <Icon name="redo-2" />
+        </button>
+      </div>
+      <div v-if="state.canEdit && !state.preview" class="float dock row">
+        <button v-if="gm" :class="{ active: panel === 'maps' }" title="地图" @click="open('maps')">
+          <Icon name="map" /><span>地图</span>
+        </button>
+        <button title="棋子" :class="{ active: panel === 'assets' }" @click="open('assets')">
+          <Icon name="users" /><span>棋子</span>
+        </button>
+        <button title="收藏" :class="{ active: panel === 'favorites' }" @click="open('favorites')">
+          <Icon name="star" /><span>收藏</span>
+        </button>
+      </div>
+      <div class="float zoom row">
+        <button title="缩小" @click="zoom(1 / 1.25)"><Icon name="minus" /></button>
+        <button class="percent" title="适应地图" @click="fit">{{ Math.round(cam.z * 100) }}%</button>
+        <button title="放大" @click="zoom(1.25)"><Icon name="plus" /></button>
+        <button title="居中" @click="fit"><Icon name="maximize" :size="16" /></button>
+      </div>
+      <Transition
+        ><Library
+          v-if="['maps', 'assets', 'favorites'].includes(panel)"
+          :api="api"
+          :tab="panel"
+          @tab="panel = $event"
+          @close="panel = ''"
+          @spawn="addToken"
+      /></Transition>
+      <div v-if="message" class="status float" role="status">{{ message }}</div>
+    </template>
+  </main>
+</template>
