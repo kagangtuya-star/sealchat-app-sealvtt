@@ -12,10 +12,16 @@ export type Grid = {
   metric: 'chebyshev' | 'alternating' | 'manhattan' | 'euclidean'
 }
 // `source` names the built-in picture a copy reuses, since copies get a new id and no upload URL.
-export type Asset = { id: string; name: string; url: string; owner: string; folder: string; source?: string }
+export type Asset = {
+  id: string; name: string; url: string; owner: string; folder: string; source?: string
+  folderId?: string; preset?: TokenPreset
+}
+export type TokenFolder = { id: string; parentId: string; name: string; owner: string; preset?: TokenPreset }
 export const builtinOf = (a: Asset) => a.url ? '' : a.source || a.id
 export type Board = Asset & { width: number; height: number; grid: Grid }
-export type Catalog = { maps: Board[]; assets: Asset[]; folders?: { maps: string[]; assets: string[] } }
+export type Catalog = {
+  maps: Board[]; assets: Asset[]; folders?: { maps: string[]; assets: string[] }; tokenFolders?: TokenFolder[]
+}
 export const effects = {
   'heart-crack': ['受伤', '#ff9587'],
   droplets: ['流血', '#ff7985'],
@@ -47,6 +53,7 @@ export type Piece = Point & {
   locked: boolean
   hidden: boolean
   sight: number
+  shareVision: boolean
   light: number
   modifier: number
   score: number
@@ -327,31 +334,47 @@ export function initialCatalog(): Catalog {
   return { maps, assets }
 }
 export const battle = (): Battle => ({ ids: [], current: '', round: 1, dice: '1d20', known: {} })
-export function piece(id: string, asset: Asset, p: Point): Piece {
+export type TokenDefaults = Omit<Piece, 'id' | 'asset' | 'name' | 'x' | 'y' | 'score' | 'version' | 'effects'>
+export type TokenPreset = Partial<TokenDefaults>
+export const tokenDefaults = (): TokenDefaults => ({
+  size: 1,
+  rotation: 0,
+  layer: 0,
+  color: '#66e2c1',
+  label: '',
+  mark: '',
+  bars: [],
+  locked: false,
+  hidden: false,
+  sight: 6,
+  shareVision: false,
+  light: 0,
+  modifier: 0,
+  angle: 360,
+  dim: 0,
+  lightColor: '#ffca6b',
+  lit: false,
+})
+export const managerFields: (keyof TokenDefaults)[] = ['hidden', 'locked', 'shareVision', 'sight', 'angle', 'modifier']
+export function ancestors(tree: TokenFolder[], id?: string) {
+  const path: TokenFolder[] = []
+  while (id && path.length <= 5) {
+    const node = tree.find(f => f.id === id)
+    if (!node) break
+    path.unshift(node)
+    id = node.parentId
+  }
+  return path
+}
+export function resolvePreset(tree: TokenFolder[], folderId?: string, preset?: TokenPreset): TokenDefaults {
+  const result = Object.assign(tokenDefaults(), ...ancestors(tree, folderId).map(f => f.preset), preset)
+  result.bars = result.bars.map((b: Bar) => ({ ...b }))
+  return result
+}
+export function piece(id: string, asset: Asset, p: Point, tree: TokenFolder[] = []): Piece {
   return {
-    id,
-    asset: asset.id,
-    name: asset.name,
-    x: p.x,
-    y: p.y,
-    size: 1,
-    rotation: 0,
-    layer: 0,
-    color: '#66e2c1',
-    label: '',
-    mark: '',
-    bars: [],
-    locked: false,
-    hidden: false,
-    sight: 0,
-    light: 0,
-    modifier: 0,
-    score: 0,
-    version: 1,
-    angle: 360,
-    dim: 0,
-    lightColor: '#ffca6b',
-    lit: true,
+    id, asset: asset.id, name: asset.name, x: p.x, y: p.y, score: 0, version: 1,
+    ...resolvePreset(tree, asset.folderId, asset.preset),
   }
 }
 export function initialScene(map: Board): Scene {
@@ -377,6 +400,7 @@ export function initialScene(map: Board): Scene {
       ...piece(`p${i}`, assets[[0, 1, 2, 4, 4, 5][i]], { x: x * 64 + 32, y: y * 64 + 32 }),
       name: ['战士', '法师', '牧师', '地精 1', '地精 2', '亡灵'][i],
       sight: i < 3 ? 6 : 0,
+      shareVision: i < 3,
       color: i < 3 ? '#65e1bd' : '#ff886e',
     }))
   }
