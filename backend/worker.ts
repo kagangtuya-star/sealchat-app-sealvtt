@@ -12,6 +12,7 @@ import {
 } from '../src/model.ts'
 import { allow, asset, clone, copyName, copyOf, edit, fresh, grid, newBoard, requireThat, uid } from './actions.ts'
 import { explore, sight } from './sight.ts'
+import { notes } from './notes.ts'
 import type { ChannelAppBackendContext, SealChatBackendApi } from '@sealchat/channel-app-sdk'
 
 type Doc<T> = { value: T; revision: number; key: string }
@@ -478,6 +479,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   return { id, revision }
 }
 sealchat.rpc.handle('vtt', rpc)
+sealchat.rpc.handle('notes', notes)
 
 // Frames never load a scene. A cold worker must be primed by a reliable read.
 sealchat.realtime.handle('vtt', async (ctx, input) => {
