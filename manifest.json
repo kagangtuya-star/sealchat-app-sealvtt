@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "kind": "sealchat-channel-app",
+  "id": "sealchat.app.sealchat-vtt",
+  "name": "SealChat VTT",
+  "version": "0.1.0",
+  "frontend": {
+    "entry": "frontend/index.html",
+    "capabilities": [
+      "context.read",
+      "members.read",
+      "attachments.upload",
+      "events.subscribe",
+      "backend.call"
+    ]
+  },
+  "backend": {
+    "entry": "backend/worker.js",
+    "defaultScope": "world",
+    "activation": "on-demand",
+    "subscriptions": [],
+    "capabilities": [
+      "realtime",
+      "permissions.read",
+      "storage.read",
+      "storage.write",
+      "events.publish"
+    ]
+  }
+}
