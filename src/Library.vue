@@ -265,8 +265,8 @@ function click(a: Asset, e: MouseEvent) {
 }
 function openMenu(x: number, y: number, ids: string[]) {
   menu.value = {
-    x: Math.max(4, Math.min(x, innerWidth - 196)),
-    y: Math.max(4, Math.min(y, innerHeight - 300)),
+    x: Math.max(4, Math.min(x, innerWidth - 300)),
+    y: Math.max(4, Math.min(y, innerHeight - 48)),
     ids,
   }
   window.addEventListener('pointerdown', outside, true)
@@ -555,23 +555,22 @@ async function deleteFolder() {
     </div>
     <div v-if="selecting" class="row selection-bar">
       <strong>已选 {{ picked.length }}</strong>
-      <button title="全选当前列表 (Ctrl/Cmd+A)" @click="all">全选</button>
+      <button title="全选当前列表 (Ctrl/Cmd+A)" @click="all"><Icon name="list-checks" :size="16" /></button>
       <span v-if="!picked.length" class="muted grow">点击卡片选择，Shift 连选，拖动空白处框选</span>
       <span v-else class="grow" />
       <button v-for="act in barActions" :key="act.key" :disabled="!act.n" :class="{ danger: act.danger }"
-        :title="hint(act, picked.length)" @click="act.run()">
-        <Icon :name="act.icon" :size="15" /><span class="label">{{ act.label }}</span>
+        :title="hint(act, picked.length)" :aria-label="act.label" @click="act.run()">
+        <Icon :name="act.icon" :size="16" />
       </button>
       <button title="取消选择 (Esc)" @click="clear"><Icon name="x" /></button>
     </div>
     <Teleport to="body">
-      <div v-if="menu" class="float library-menu" role="menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
+      <div v-if="menu" class="float row library-menu" role="menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
         @keydown.esc.stop="closeMenu" @contextmenu.prevent>
-        <small v-if="menu.ids.length > 1">{{ menu.ids.length }} 项</small>
+        <small v-if="menu.ids.length > 1" class="count">{{ menu.ids.length }}</small>
         <button v-for="act in menuActions" :key="act.key" role="menuitem" :disabled="!act.n"
-          :class="{ danger: act.danger }" :title="hint(act, menu.ids.length)" @click="menuRun(act)">
-          <Icon :name="act.icon" :size="15" /><span class="grow">{{ act.label }}</span>
-          <small v-if="act.n && act.n < menu.ids.length">{{ act.n }}/{{ menu.ids.length }}</small>
+          :class="{ danger: act.danger }" :title="hint(act, menu.ids.length)" :aria-label="act.label" @click="menuRun(act)">
+          <Icon :name="act.icon" :size="16" />
         </button>
       </div>
     </Teleport>
@@ -628,10 +627,13 @@ async function deleteFolder() {
 .narrow {
   display: none;
 }
+/* The bottom padding keeps empty space to start a box selection even in a full folder. */
 .gallery {
   position: relative;
   flex: 1;
   align-content: start;
+  min-height: 120px;
+  padding-bottom: 28px;
 }
 .gallery article {
   position: relative;
@@ -687,21 +689,21 @@ async function deleteFolder() {
   font-variant-numeric: tabular-nums;
 }
 .selection-bar button {
-  padding: 5px 8px;
+  padding: 6px 7px;
 }
 .library-menu {
   z-index: 20;
-  display: flex;
-  flex-direction: column;
-  min-width: 176px;
-  padding: 4px;
+  gap: 1px;
+  flex-wrap: nowrap;
 }
-.library-menu > small {
-  padding: 2px 8px 4px;
+.library-menu .count {
+  padding: 0 6px 0 4px;
+  font-variant-numeric: tabular-nums;
+  border-right: 1px solid var(--line);
+  margin-right: 2px;
 }
 .library-menu button {
-  justify-content: flex-start;
-  min-height: 30px;
+  padding: 6px 7px;
 }
 @media (max-width: 640px) {
   .folders {
@@ -712,9 +714,6 @@ async function deleteFolder() {
   }
   select.narrow {
     display: block;
-  }
-  .selection-bar .label {
-    display: none;
   }
 }
 </style>

@@ -146,6 +146,7 @@ onMounted(() => nextTick(() => root.value?.querySelector<HTMLElement>('input, bu
   justify-content: flex-start;
 }
 .wrap select {
+  flex: none;
   width: auto;
 }
 .wrap label input {
