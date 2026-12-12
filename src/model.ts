@@ -37,6 +37,8 @@ export const effects = {
   skull: ['死亡', '#ffffff'],
 } as const
 export type Effect = keyof typeof effects
+export const ringStyles = { none: '无环', solid: '实线', double: '双环', dashed: '分段', dotted: '点阵' }
+export type RingStyle = keyof typeof ringStyles
 export type Bar = { name: string; value: number; max: number; color: string; private?: boolean }
 export type Piece = Point & {
   id: string
@@ -46,6 +48,7 @@ export type Piece = Point & {
   rotation: number
   layer: number
   color: string
+  ring?: RingStyle
   label: string
   mark: string
   effects?: Effect[]
@@ -341,6 +344,7 @@ export const tokenDefaults = (): TokenDefaults => ({
   rotation: 0,
   layer: 0,
   color: '#66e2c1',
+  ring: 'none',
   label: '',
   mark: '',
   bars: [],

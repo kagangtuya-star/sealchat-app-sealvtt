@@ -6,6 +6,7 @@ import {
   fogs,
   piece,
   privileged,
+  ringStyles,
   visibleMark,
   walls,
   weatherKinds,
@@ -133,7 +134,7 @@ export function newBoard(input: any, owner: string, base?: Board): Board {
 export function changePiece(p: Piece, patch: any, gm: boolean, board: Board) {
   const q = { ...p, ...changeAttributes(p, patch, gm), version: p.version + 1 }
   if ('x' in patch || 'y' in patch) Object.assign(q, point(patch, board))
-  if ('name' in patch) q.name = text(patch.name) || '棋子'
+  if ('name' in patch) q.name = text(patch.name)
   if ('effects' in patch) {
     const keys = Object.keys(effects)
     requireThat(Array.isArray(patch.effects) && patch.effects.length <= keys.length)
@@ -162,6 +163,10 @@ export function changeAttributes(p: TokenDefaults, patch: any, gm: boolean) {
     q.modifier = num(patch.modifier, -999, 999)
   }
   if ('color' in patch) q.color = color(patch.color)
+  if ('ring' in patch) {
+    requireThat(Object.keys(ringStyles).includes(patch.ring))
+    q.ring = patch.ring
+  }
   if ('label' in patch) q.label = text(patch.label)
   if ('mark' in patch) q.mark = text(patch.mark, 16)
   if ('layer' in patch) q.layer = num(patch.layer, -999, 999)
@@ -354,7 +359,7 @@ export function edit(
         const copy = {
           ...clone(p),
           id: uid(),
-          name: p.name.slice(0, 58) + ' 副本',
+          name: p.name ? p.name.slice(0, 58) + ' 副本' : '',
           x: clamp(p.x + scene.grid.size, 0, board.width),
           version: 1,
         }
