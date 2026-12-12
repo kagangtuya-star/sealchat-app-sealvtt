@@ -13,6 +13,7 @@ import {
 import { allow, asset, clone, copyName, copyOf, edit, fresh, grid, newBoard, requireThat, uid } from './actions.ts'
 import { explore, sight } from './sight.ts'
 import { notes } from './notes.ts'
+import { assignFolder, destination, editFolder, editTemplate, migrateFolders, publicTemplate } from './templates.ts'
 import type { ChannelAppBackendContext, SealChatBackendApi } from '@sealchat/channel-app-sdk'
 
 type Doc<T> = { value: T; revision: number; key: string }
@@ -20,6 +21,11 @@ declare const sealchat: SealChatBackendApi
 const db = sealchat.storage
 const read = async <T>(key: string, value: T) => (await db.get<T>(key)) ?? { key, revision: 0, value }
 const save = <T>(doc: Doc<T>) => db.set(doc.key, doc.value, { ifRevision: doc.revision })
+function saveCatalog(doc: Doc<Catalog>) {
+  const c = doc.value
+  requireThat(JSON.stringify(c).replace(/[^\x00-\x7f]/g, 'xxx').length < 65000, 'LIBRARY_FULL', '素材库已满，请精简模板或素材')
+  return save(doc)
+}
 const refresh = () => sealchat.events.publishChannel('vtt.changed', {})
 type Stored = { assets: string[]; data?: Scene; parts?: string[] }
 async function load(doc: Doc<Stored>, board: Board): Promise<Scene> {
@@ -204,13 +210,19 @@ async function manage(
       case 'copy':
         for (const a of targets) {
           const folder = a.owner ? a.folder : isMap ? '我的地图' : '我的上传'
-          const copy = copyOf(a, user, copyName(list, a.name), folder)
+          const copy = copyOf(libraryManager ? a : publicTemplate(a), user, copyName(list, a.name), folder)
+          if (!isMap && !a.owner) assignFolder(copy, destination(migrateFolders(catalog), undefined, folder, user))
           list.splice(list.indexOf(a) + 1, 0, copy)
           done.push(a.id)
           created.push(copy.id)
         }
         break
       case 'move': {
+        if (!isMap) {
+          const target = destination(migrateFolders(catalog), input.folderId, input.folder, user)
+          each(a => assignFolder(a, target))
+          break
+        }
         const folder = label(input.folder, 32)
         if (!folders.includes(folder) && !list.some((a) => a.folder === folder))
           requireThat(folders.length < 100, 'INVALID_PARAMS', '文件夹数量已达上限')
@@ -255,7 +267,7 @@ async function manage(
     }
   }
   if (done.length || input.op !== 'library') {
-    await save(catalogDoc)
+    await saveCatalog(catalogDoc)
     if (isMap) for (const id of removed) await dropScene(channel, id)
     await sealchat.events.publish('vtt.changed', {})
   }
@@ -278,6 +290,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   const channel = ctx.channelId
   const catalogDoc = await read<Catalog>('library', initialCatalog())
   const catalog = catalogDoc.value
+  const tree = migrateFolders(catalog)
   const active = await read(`active:${channel}`, 'Grass')
   const board = catalog.maps.find((b) => b.id === active.value) || catalog.maps[0]
   if (op === 'favorite' || op === 'read') {
@@ -300,6 +313,16 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
       return { favorites: doc.value }
     }
     input.favorites = doc.value
+  }
+  if (op === 'tokenPreset' || (input.library === 'assets' &&
+    ['createFolder', 'renameFolder', 'deleteFolder', 'moveFolder', 'copyFolder'].includes(op))) {
+    if (op === 'tokenPreset') fresh(input.catalogRevision === catalogDoc.revision)
+    const id = op === 'tokenPreset'
+      ? editTemplate(catalog, input, user, libraryManager)
+      : editFolder(catalog, input, user, libraryManager)
+    await saveCatalog(catalogDoc)
+    await sealchat.events.publish('vtt.changed', {})
+    return { id }
   }
   if (op === 'library' || op === 'renameFolder' || op === 'deleteFolder')
     return manage(catalogDoc, input, { user, channel, libraryManager })
@@ -337,6 +360,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
               catalog.maps.find((b) => b.id === input.base),
             )
           : asset(input, user)
+      if (!isMap) assignFolder(a, destination(tree, input.folderId, a.folder, user))
       list.push(a)
       id = a.id
     } else {
@@ -349,7 +373,8 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
       } else if (op === 'rename' || op === 'folder') {
         requireThat(typeof input.name === 'string' && input.name.trim() && input.name.length <= 48)
         if (op === 'rename') target.name = input.name.trim()
-        else target.folder = input.name.trim()
+        else if (isMap) target.folder = input.name.trim()
+        else assignFolder(target, destination(tree, input.folderId, input.name, user))
       } else {
         allow(target.owner)
         const { items } = await db.list({ prefix: 'scene:', limit: 256 })
@@ -360,7 +385,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
         list.splice(list.indexOf(target), 1)
       }
     }
-    await save(catalogDoc)
+    await saveCatalog(catalogDoc)
     if (op === 'deleteMap') await dropScene(channel, id)
     await sealchat.events.publish('vtt.changed', {})
     return { id }
@@ -387,6 +412,8 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
     activeBoards.set(channel, { board, revision: active.revision })
   if (!room.current || room.current.revision !== doc.revision) {
     const raw = await load(doc, board)
+    // Before the split, every positive range was a party vision source.
+    for (const p of raw.pieces) p.shareVision ??= p.sight > 0
     room.current = { revision: doc.revision, scene: raw, projected: explore(raw, board, false) }
     room.previous = undefined
   }
@@ -411,7 +438,8 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
       redo: !!history.redo.length,
     }
     const scene = full ? { ...snapshot.scene, memory: '' } : player
-    if (input.board === board.id && input.catalogRevision === catalogDoc.revision && full === input.full) {
+    if (input.board === board.id && input.catalogRevision === catalogDoc.revision && full === input.full &&
+      libraryManager === !!input.libraryManager) {
       if (input.revision === doc.revision) return { ...base, unchanged: true }
       if (room.previous && room.previous.revision === input.revision) {
         const prev = room.previous
@@ -423,7 +451,9 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
       }
     }
     return { ...base, scene, mask, catalog: {
-      assets: catalog.assets, maps: full ? catalog.maps : [],
+      assets: full && libraryManager ? catalog.assets : catalog.assets.map(publicTemplate),
+      tokenFolders: full && libraryManager ? tree : tree.map(publicTemplate),
+      maps: full ? catalog.maps : [],
       folders: { assets: catalog.folders?.assets || [], maps: full ? catalog.folders?.maps || [] : [] },
     } }
   }
