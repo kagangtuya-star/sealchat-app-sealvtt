@@ -175,6 +175,25 @@ try {
   offSecret()
   await gm('release', hidden)
   await gm('lighting', { dynamic: true, dark: false })
+  const beforeDrag = await gm('read')
+  const movingEye = { gesture: 'moving-eye', items: [{ id: 'p0', version: (await token('p0')).version }] }
+  const lightFrames = []
+  const offLight = player.stream.on('vtt', frame => { if (frame.lighting) lightFrames.push(frame) })
+  const frame = { board: 'Ruin', revision: beforeDrag.revision, op: 'drag', gesture: movingEye.gesture,
+    items: [{ id: 'p0', x: 780, y: 530 }] }
+  await gm('lock', movingEye)
+  const fallback = sessions[0].openApp(instance).client
+  await fallback.backend.call('vtt.frame', { ...frame, gesture: 'stale' })
+  await host.runtime.scheduler.flush()
+  assert.equal(lightFrames.length, 0)
+  await fallback.backend.call('vtt.frame', frame)
+  await host.runtime.scheduler.flush()
+  assert.equal(lightFrames.length, 1)
+  assert.equal((await gm('read')).revision, beforeDrag.revision)
+  await gm('release', movingEye)
+  assert.equal((await player('read')).mask, beforeDrag.mask)
+  offLight()
+  fallback.close()
   await draw('door', 750, 0, 750, 1024)
   const occluded = await player('read')
   assert(!occluded.scene.pieces.some((p) => p.id === 'p3'))

@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { initialCatalog, initialScene, maskSize, packMask, unpackMask } from '../src/model.ts'
+import { edit } from '../backend/actions.ts'
+import { explore, lightingFrame } from '../backend/sight.ts'
+
+const catalog = initialCatalog()
+const board = catalog.maps.find(m => m.id === 'Ruin')
+const lighting = (scene, patch, gm = true) =>
+  edit(scene, board, catalog, gm, { op: 'lighting', ...patch }, () => false)
+
+test('only the GM can set map speed, including on older maps', () => {
+  const scene = initialScene(board)
+  const set = (moveSpeed, gm = true) => edit(scene, board, catalog, gm,
+    { op: 'grid', grid: { ...scene.grid, moveSpeed } }, () => false)
+  set(undefined)
+  assert.equal(scene.grid.moveSpeed, 4)
+  assert.throws(() => set(6, false), { code: 'PERMISSION_DENIED' })
+  for (const speed of [0, 21, NaN]) assert.throws(() => set(speed), { code: 'INVALID_PARAMS' })
+  set(3)
+  assert.equal(scene.grid.moveSpeed, 3)
+})
+
+test('preview projects visible glows without hidden light handles or markers', () => {
+  const scene = initialScene(board)
+  scene.fogEnabled = true
+  const light = (x, open = false) => ({
+    kind: 'light', points: [{ x, y: 480 }, { x: x + 60, y: 480 }], color: '#ffd880', open,
+  })
+  scene.marks.push(light(620), light(650, true), light(1490))
+  const { player } = explore(scene, board, false)
+  assert.deepEqual(player.glows, [{ x: 620, y: 480, radius: 60, color: '#ffd880', opacity: 1 }])
+  assert.equal(player.marks.length, 0)
+})
+
+test('transient vision matches the destination without persisting intermediate exploration', () => {
+  const scene = initialScene(board)
+  scene.fogEnabled = scene.dark = true
+  Object.assign(scene.pieces[0], { lit: true, light: 2, dim: 4 })
+  scene.marks.push({ kind: 'wall', points: [{ x: 870, y: 0 }, { x: 870, y: 850 }] })
+  const { mask } = explore(scene, board, true)
+  const saved = structuredClone(scene)
+  const point = { x: 932, y: 400 }
+  const frame = lightingFrame(scene, board, { mask, poses: new Map([['p0', point]]) })
+  assert.deepEqual(scene, saved)
+  assert.notEqual(frame.mask, mask)
+  assert.equal(explore(scene, board, false).mask, mask)
+  Object.assign(scene.pieces[0], point)
+  assert.equal(frame.mask, explore(scene, board, false).mask)
+  assert.ok(packMask(frame.mask).length + frame.edges.length < 15000)
+  for (const data of [frame.mask, '031', '1230', '02130']) assert.equal(unpackMask(packMask(data), data.length), data)
+})
+
+test('fog pauses manual cover and party vision without erasing exploration', () => {
+  const scene = initialScene(board)
+  assert.equal(explore(scene, board, true).mask, '')
+  assert.throws(() => lighting(scene, { fogEnabled: true }, false), { code: 'PERMISSION_DENIED' })
+  lighting(scene, { fogEnabled: true })
+  assert.equal(scene.dynamic, true)
+  assert.equal(scene.dark, false)
+  const { mask, edges } = explore(scene, board, true)
+  assert.ok(edges.length > 0)
+  const memory = scene.memory
+  scene.marks.push({ kind: 'fog', points: [{ x: 0, y: 0 }, { x: board.width, y: board.height }] })
+  assert.equal(explore(scene, board, true).player.pieces.length, 0)
+  lighting(scene, { fogEnabled: false })
+  const paused = explore(scene, board, true)
+  assert.equal(paused.player.pieces.length, scene.pieces.length)
+  assert.equal(paused.mask + paused.edges, '')
+  assert.equal(scene.memory, memory)
+  lighting(scene, { fogEnabled: true })
+  assert.equal(explore(scene, board, true).player.pieces.length, 0)
+  scene.marks = []
+  assert.equal(explore(scene, board, true).mask, mask)
+})
+
+test('legacy scene retains visibility and subcell samples match the worker', () => {
+  const scene = initialScene(board)
+  delete scene.fogEnabled
+  lighting(scene, { dark: true })
+  Object.assign(scene.pieces[0], { lit: true, light: 2, dim: 4 })
+  const { mask, edges, view } = explore(scene, board, true)
+  const { cols, rows, step } = maskSize(board)
+  assert.equal(mask.length, cols * rows)
+  assert.ok(mask.includes('3') && edges.length > 0 && edges.length <= 1536 * 7)
+  for (let k = 0; k < edges.length; k += 7) {
+    const i = parseInt(edges.slice(k, k + 3), 36)
+    const packed = parseInt(edges.slice(k + 3, k + 7), 36)
+    for (let j = 0; j < 9; j++) {
+      const v = view.visibility({
+        x: (i % cols + (j % 3 + 0.5) / 3) * step,
+        y: (Math.floor(i / cols) + (Math.floor(j / 3) + 0.5) / 3) * step,
+      })
+      assert.equal((packed >> (2 * j)) & 3, v === 1 && scene.memory[i] !== '1' ? 0 : v)
+    }
+  }
+})
