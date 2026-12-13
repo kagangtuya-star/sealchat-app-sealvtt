@@ -43,7 +43,8 @@ export type Overlay = {
   grid?: Grid
   // The GM's unsaved weather, previewed only on their own screen.
   weather?: Weather
-  live: { moving: any[]; signals: any[] }
+  live: { moving: any[]; signals: any[]; mask?: string; edges?: string }
+  destination?: Point
   cursors: boolean
   hover: string
   local?: Point
@@ -181,13 +182,7 @@ function drawMark(c: Ctx, m: Mark, z: number, hit?: Point) {
   if (m.dash !== 'solid') c.setLineDash(m.dash === 'dashed' ? [14, 10] : [1, 8])
   c.beginPath()
   if (kind === 'light') {
-    if (!m.open && r) {
-      const glow = c.createRadialGradient(a.x, a.y, 0, a.x, a.y, r)
-      glow.addColorStop(0, m.color + '9a')
-      glow.addColorStop(1, m.color + '00')
-      c.fillStyle = glow
-      c.fillRect(a.x - r, a.y - r, r * 2, r * 2)
-    }
+    if (!m.open && r) drawGlow(c, a, r, m.color)
     c.arc(a.x, a.y, 8 / z, 0, Math.PI * 2)
     c.lineWidth = 2 / z
   } else if (walls.includes(kind)) {
@@ -527,6 +522,48 @@ function weatherTint(weather: Weather | undefined, invalidate: () => void) {
   if (k < 1) invalidate()
   return tint
 }
+function drawGlow(c: Ctx, a: Point, r: number, color: string) {
+  const glow = c.createRadialGradient(a.x, a.y, 0, a.x, a.y, r)
+  glow.addColorStop(0, color + '9a')
+  glow.addColorStop(1, color + '00')
+  c.fillStyle = glow
+  c.fillRect(a.x - r, a.y - r, r * 2, r * 2)
+}
+
+let cachedFog: ReturnType<typeof buildFog> | undefined
+function buildFog(mask: string, edges: string, cols: number, gm: boolean) {
+  const layer = document.createElement('canvas')
+  const w = layer.width = cols * 3
+  const h = layer.height = mask.length / cols * 3
+  const ctx = layer.getContext('2d')!
+  const pixels = ctx.createImageData(w, h)
+  const memory = new Path2D()
+  const colors = [[12, 17, 22, 255], [7, 11, 17, 176], null, [16, 19, 43, 85]]
+  // Each sparse record is a three-digit cell index and nine two-bit samples.
+  const detail = new Map<number, number>()
+  for (let i = 0; i < edges.length; i += 7)
+    detail.set(parseInt(edges.slice(i, i + 3), 36), parseInt(edges.slice(i + 3, i + 7), 36))
+  for (let y = 0; y < h; y++) {
+    let start = -1
+    for (let x = 0; x < w; x++) {
+      const i = Math.floor(y / 3) * cols + Math.floor(x / 3)
+      const packed = detail.get(i)
+      const v = packed === undefined ? Number(mask[i]) : (packed >> (2 * (y % 3 * 3 + x % 3))) & 3
+      if (v === 1 && !gm) {
+        if (start < 0) start = x
+        continue
+      }
+      if (start >= 0) memory.rect(start, y, x - start, 1)
+      start = -1
+      const color = colors[v]
+      if (color) pixels.data.set(color, (y * w + x) * 4)
+    }
+    if (start >= 0) memory.rect(start, y, w - start, 1)
+  }
+  ctx.putImageData(pixels, 0, 0)
+  return { mask, edges, cols, gm, layer, memory }
+}
+
 export function render(
   canvas: HTMLCanvasElement,
   s: State,
@@ -561,25 +598,28 @@ export function render(
   gridLines(c, width, height, grid, z)
   const gm = s.gm && !s.preview
   const { step, cols } = maskSize(s.board)
-  function shade(memory: boolean) {
-    if (!s.mask) return
+  const mask = over.live.mask || s.mask
+  const edges = (over.live.mask ? over.live.edges : s.edges) || ''
+  if (mask && (!cachedFog || cachedFog.mask !== mask || cachedFog.edges !== edges ||
+      cachedFog.cols !== cols || cachedFog.gm !== gm)) cachedFog = buildFog(mask, edges, cols, gm)
+  function shade() {
+    if (!s.mask || !cachedFog) return
+    const { layer } = cachedFog
     c.save()
     c.globalAlpha = gm ? 0.36 : 1
-    for (let i = 0; i < s.mask.length; ) {
-      const v = s.mask[i],
-        x = i % cols,
-        y = Math.floor(i / cols)
-      let n = 1
-      while (x + n < cols && s.mask[i + n] === v) n++
-      if (v === '0' || (memory && v === '1') || (!memory && v === '3')) {
-        c.fillStyle = v === '1' ? '#070b11b0' : v === '3' ? '#10132b55' : '#0c1116'
-        c.fillRect(x * step, y * step, n * step + 1 / z, step + 1 / z)
-      }
-      i += n
+    c.imageSmoothingEnabled = true
+    c.drawImage(layer, 0, 0, layer.width * step / 3, layer.height * step / 3)
+    c.restore()
+  }
+  if (gm) shade()
+  else if (scene.glows?.length) {
+    c.save()
+    for (const light of scene.glows) {
+      c.globalAlpha = light.opacity
+      drawGlow(c, light, light.radius, light.color)
     }
     c.restore()
   }
-  shade(true)
   const marks = effectiveMarks(scene.marks, over)
   for (const m of marks)
     if (m.id !== over.editing?.id && (!fogs.includes(m.kind) || gm)) drawMark(c, m, z)
@@ -612,25 +652,29 @@ export function render(
     c.fillRect(0, 0, width, height)
     c.restore()
   }
-  if (!gm && s.mask) {
+  if (!gm && s.mask && cachedFog) {
     // Keep the remembered map, not glow, bars or drawings from adjacent cells.
     c.save()
-    c.beginPath()
-    for (let i = 0; i < s.mask.length; ) {
-      const v = s.mask[i],
-        x = i % cols,
-        y = Math.floor(i / cols)
-      let n = 1
-      while (x + n < cols && s.mask[i + n] === v) n++
-      if (v === '1') c.rect(x * step, y * step, n * step, step)
-      i += n
-    }
-    c.clip()
+    c.scale(step / 3, step / 3)
+    c.clip(cachedFog.memory)
+    c.scale(3 / step, 3 / step)
+    c.fillStyle = '#27312e'
+    c.fillRect(0, 0, width, height)
     if (bg) c.drawImage(bg, 0, 0, width, height)
     c.fillStyle = '#070b11b0'
     c.fillRect(0, 0, width, height)
     c.restore()
-    shade(false)
+    shade()
+  }
+  if (over.destination) {
+    c.save()
+    c.beginPath()
+    c.setLineDash([4 / z, 3 / z])
+    c.strokeStyle = '#88f7dd'
+    c.lineWidth = 2 / z
+    c.arc(over.destination.x, over.destination.y, grid.size * 0.42, 0, Math.PI * 2)
+    c.stroke()
+    c.restore()
   }
   if (over.measure.length) {
     c.strokeStyle = '#ffdd7a'
