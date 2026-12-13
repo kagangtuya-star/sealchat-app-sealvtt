@@ -1,5 +1,6 @@
 export type Point = { x: number; y: number }
 export type Grid = {
+  moveSpeed?: number
   type: 'none' | 'square' | 'hexVertical' | 'hexHorizontal'
   size: number
   x: number
@@ -236,11 +237,13 @@ export const weatherPresets: WeatherPreset[] = [
 ]
 export const weatherPresetGroups = Array.from(new Set(weatherPresets.map((p) => p.group)))
 export type Scene = {
+  glows?: (Point & { radius: number; color: string; opacity: number })[]
   grid: Grid
   pieces: Piece[]
   marks: Mark[]
   battle: Battle
   memory: string
+  fogEnabled?: boolean
   dynamic: boolean
   dark: boolean
   timer?: number
@@ -258,11 +261,14 @@ export type State = {
   favorites: string[]
   revision: number
   mask: string
+  edges?: string
   undo: boolean
   redo: boolean
   catalogRevision: number
 }
+export const defaultMoveSpeed = 4
 export const defaultGrid: Grid = {
+  moveSpeed: defaultMoveSpeed,
   type: 'square',
   size: 64,
   x: 0,
@@ -388,7 +394,8 @@ export function initialScene(map: Board): Scene {
     marks: [],
     battle: battle(),
     memory: '',
-    dynamic: false,
+    fogEnabled: false,
+    dynamic: true,
     dark: false,
   }
   if (map.id === 'Ruin') {
@@ -464,4 +471,21 @@ export function hits(m: Mark, p: Point, pad = 0) {
 export const maskSize = (map: Board) => {
   const step = Math.max(map.width, map.height) / 144
   return { step, cols: Math.ceil(map.width / step), rows: Math.ceil(map.height / step) }
+}
+
+// Three 2-bit cells per printable character. A full 144x144 frame stays under 7 KiB.
+const cells = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+export function packMask(mask: string) {
+  let packed = ''
+  for (let i = 0; i < mask.length; i += 3)
+    packed += cells[(Number(mask[i]) << 4) | (Number(mask[i + 1]) << 2) | Number(mask[i + 2])]
+  return packed
+}
+export function unpackMask(packed: string, length: number) {
+  let mask = ''
+  for (const char of packed) {
+    const n = cells.indexOf(char)
+    mask += `${n >> 4}${(n >> 2) & 3}${n & 3}`
+  }
+  return mask.slice(0, length)
 }
