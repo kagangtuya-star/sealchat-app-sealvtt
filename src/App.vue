@@ -20,7 +20,7 @@ import TokenHud from './TokenHud.vue'
 import TurnMarker from './TurnMarker.vue'
 import WeatherStrip from './WeatherStrip.vue'
 import Notebook from './Notebook.vue'
-import { weatherPresetGroups, weatherPresets, weatherSeed } from './model'
+import { defaultMoveSpeed, weatherPresetGroups, weatherPresets, weatherSeed } from './model'
 import { weatherEngine, type WeatherPrefs } from './weather'
 import { tooltips } from './tooltip'
 const api = connection()
@@ -73,6 +73,22 @@ const templateMode = ref<'' | 'update' | 'copy'>('')
 watch(panel, () => { templateMode.value = '' })
 // Width the open notebook takes from the right edge; right-anchored panels move aside.
 const notesOffset = ref(0)
+const viewport = reactive({ width: innerWidth, height: innerHeight })
+function resizeLayout() {
+  viewport.width = innerWidth
+  viewport.height = innerHeight
+}
+const available = computed(() => viewport.width - notesOffset.value)
+const compact = computed(() => available.value <= 640 || viewport.height <= 475)
+// Keep desktop choices when rotating the device or resizing the notebook.
+const wideBars = reactive({ top: true, left: true, bottom: true })
+const smallBars = reactive({ top: false, left: false, bottom: false })
+const bars = computed(() => compact.value ? smallBars : wideBars)
+function pickTool(id: string) {
+  choose(tool.value === id ? 'select' : id)
+  if (compact.value) bars.value.left = false
+}
+const currentTool = computed(() => tools.find(([id]) => id === tool.value) || tools[0])
 const colors = ['#f8c763', '#ff8676', '#b79aff', '#83c8ff', '#67e3bb', '#ffffff', '#242927']
 const visibleTools = computed(() => (gm.value ? tools : tools.slice(0, 6)))
 const floating = computed(() => choices[tool.value] || tool.value === 'measure' || tool.value === 'weather' || selectedMark.value)
@@ -84,6 +100,10 @@ const labelMode = computed(() => ['text', 'note'].includes(shape.value))
 const filled = computed(() => selectedMark.value?.fill ?? (tool.value === 'cone' ? ink.templateFill : ink.fill))
 const strokes = [['solid', '实线'], ['dashed', '虚线'], ['dotted', '点线']] as const
 const confirm = ref('')
+watch([tool, () => state.value?.board.id, () => state.value?.preview], () => { confirm.value = '' })
+const eyes = computed(() => scene.value.pieces.filter(p => !p.hidden && p.shareVision && p.sight > 0).length)
+const lights = computed(() => scene.value.pieces.filter(p => !p.hidden && p.lit && (p.light || p.dim)).length
+  + scene.value.marks.filter(m => m.kind === 'light' && !m.open).length)
 const now = ref(Date.now()),
   minutes = ref(5)
 const remaining = computed(() => {
@@ -134,13 +154,13 @@ function join() {
 async function saveGrid() {
   if (await update({ op: 'grid', grid: over.grid })) choose('select')
 }
-function light(field: 'dynamic' | 'dark') {
-  void update({
-    op: 'lighting',
-    dynamic: scene.value.dynamic,
-    dark: scene.value.dark,
-    [field]: !scene.value[field],
-  })
+function light(field: 'fogEnabled' | 'dynamic' | 'dark', value: boolean) {
+  if (field === 'fogEnabled' && !value && confirm.value !== 'disable') {
+    confirm.value = 'disable'
+    return
+  }
+  confirm.value = ''
+  void update({ op: 'lighting', [field]: value })
 }
 function danger(op: string) {
   if (confirm.value === op) {
@@ -197,7 +217,7 @@ function weatherSource() {
     weather,
     cam,
     board: s.board,
-    mask: !omniscient && weather?.hideUnexplored && s.mask ? s.mask : undefined,
+    mask: !omniscient && weather?.hideUnexplored && s.mask ? over.live.mask || s.mask : undefined,
     prefs,
     // Precision tools keep their lines and labels readable through heavy weather.
     dim: ['measure', 'brush', 'cone'].includes(tool.value) ? 0.4 : 1,
@@ -246,11 +266,13 @@ async function applyWeather() {
 watch(tool, () => (reseed = false))
 let stopTips: (() => void) | undefined
 onMounted(() => {
+  window.addEventListener('resize', resizeLayout)
   engine = weatherEngine(weatherCanvas.value!, weatherSource)
   engine.wake()
   stopTips = tooltips(document.body)
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', resizeLayout)
   engine?.destroy()
   stopTips?.()
 })
@@ -258,7 +280,8 @@ onMounted(api.start)
 onBeforeUnmount(api.stop)
 </script>
 <template>
-  <main :style="{ '--notes': notesOffset + 'px' }" @contextmenu.prevent>
+  <main :style="{ '--notes': notesOffset + 'px' }"
+    :class="{ compact, narrow: available <= 880, tiny: available <= 500, 'top-open': bars.top }" @contextmenu.prevent>
     <canvas
       v-show="state"
       ref="canvas"
@@ -281,17 +304,22 @@ onBeforeUnmount(api.stop)
     <template v-else>
       <TurnMarker :state="state" :cam="cam" :over="over" :grid="grid" />
       <div class="float board row">
-        <button :disabled="!gm" @click="open('maps')" title="地图库">
+        <button class="fold" :aria-expanded="bars.top" :title="bars.top ? '收起顶部栏' : '展开顶部栏'"
+          :aria-label="bars.top ? '收起顶部栏' : '展开顶部栏'" @click="bars.top = !bars.top">
+          <Icon v-if="!bars.top" name="map" />
+          <Icon :name="bars.top ? 'chevron-up' : 'chevron-down'" :size="15" />
+        </button>
+        <button v-if="bars.top" class="board-name" :disabled="!gm" @click="open('maps')" title="地图库">
           <Icon name="map" /><strong>{{ state.board.name }}</strong
           ><Icon v-if="gm" name="chevron-down" :size="14" />
         </button>
-        <button v-if="gm" title="网格设置" @click="choose('grid')">
+        <button v-if="bars.top && gm" class="grid-shortcut" title="地图设置 · 网格与移动速度" aria-label="地图设置" @click="choose('grid')">
           <Icon name="settings" :size="16" />
         </button>
       </div>
       <Initiative :key="state.board.id + state.preview" :state="state" @edit="update" @locate="locate" />
-      <div class="float presence row">
-        <button title="在线成员" @click="open('members')" class="faces">
+      <div v-if="bars.top || state.preview || !connected" class="float presence row">
+        <button v-if="bars.top || !connected" title="在线成员" @click="open('members')" class="faces">
           <span v-for="m in members.slice(0, 3)" :key="m.userId" class="avatar" :title="m.displayName">
             {{ Array.from(m.displayName?.trim() || m.userId || '?')[0] }}
             <img v-if="m.avatar" :key="m.avatar" :src="m.avatar" alt="" hidden
@@ -302,14 +330,14 @@ onBeforeUnmount(api.stop)
           ><i :class="{ offline: !connected }" />
         </button>
         <button
-          v-if="gm"
+          v-if="gm && bars.top"
           title="召集视角"
           @click="gather"
         >
           <Icon name="focus" />
         </button>
         <button
-          v-if="state.gm"
+          v-if="state.gm && (bars.top || state.preview)"
           title="玩家视角"
           :class="{ active: state.preview }"
           @click="api.togglePreview"
@@ -352,22 +380,33 @@ onBeforeUnmount(api.stop)
       <button v-if="scene.timer" class="float clock" @click="open('members')">
         <Icon name="timer" />{{ remaining }}
       </button>
-      <nav v-if="state.canEdit && !state.preview" class="float tools">
-        <button
-          v-for="[id, icon, label] in visibleTools"
-          :key="id"
-          :title="label"
-          :aria-label="label"
-          :class="{ active: tool === id, flagged: id === 'weather' && weatherOn }"
-          @click="choose(tool === id ? 'select' : id)"
-        >
-          <Icon :name="icon" :size="20" />
+      <nav v-if="state.canEdit && !state.preview" class="float tools" aria-label="地图工具">
+        <button class="fold" :aria-expanded="bars.left"
+          :title="bars.left ? '收起工具栏' : `展开工具栏 · ${currentTool[2]}`"
+          :aria-label="bars.left ? '收起工具栏' : `展开工具栏 · ${currentTool[2]}`"
+          @click="bars.left = !bars.left">
+          <Icon v-if="!bars.left" :name="currentTool[1]" />
+          <Icon :name="bars.left ? 'chevron-left' : 'chevron-right'" :size="14" />
         </button>
+        <div v-if="bars.left" class="tool-list">
+          <button
+            v-for="[id, icon, label] in visibleTools"
+            :key="id"
+            :title="label"
+            :aria-label="label"
+            :class="{ active: tool === id, flagged: (id === 'weather' && weatherOn) ||
+              (scene.fogEnabled !== false && (id === 'fog' || (id === 'light' && scene.dynamic))) }"
+            :aria-pressed="tool === id"
+            @click="pickTool(id)"
+          >
+            <Icon :name="icon" :size="20" />
+          </button>
+        </div>
       </nav>
       <MapText v-if="over.editing" :mark="over.editing" :cam="cam"
         @text="over.editing.text = $event" @finish="finishText" />
       <ToolStrip v-if="floating && !state.preview" :tool="tool" :mode="mode"
-        :selected="!!selectedMark" :combat="!!scene.battle.ids.length" @choose="options"
+        :selected="!!selectedMark" :combat="!!scene.battle.ids.length" :compact="compact" @choose="options"
         @close="choose('select')" @remove="deleteMark" @finish="finish">
         <template #actions>
           <input v-if="captionField && !over.editing" :key="selectedMark?.id || 'next'" class="template-label"
@@ -409,7 +448,7 @@ onBeforeUnmount(api.stop)
               @click="update({ op: 'template', id: state.board.id }).then((r) => r && tell('已更新地图默认网格'))">
               <Icon name="save" />
             </button>
-            <button class="primary" title="保存网格" aria-label="保存网格" @click="saveGrid"><Icon name="check" /></button>
+            <button class="primary" title="保存地图设置" aria-label="保存地图设置" @click="saveGrid"><Icon name="check" /></button>
           </template>
         </template>
         <WeatherStrip v-if="tool === 'weather' && over.weather" :key="state.board.id" :weather="over.weather" />
@@ -444,6 +483,12 @@ onBeforeUnmount(api.stop)
             <StripRange label="网格不透明度" icon="contrast" :min="0" :max="100" percent
               :value="over.grid.opacity * 100" @change="over.grid.opacity = $event / 100" />
           </div>
+          <label class="settings-group grid-fields">棋子移动速度
+            <input type="range" min="1" max="20" step="1" aria-label="棋子移动速度"
+              :value="over.grid.moveSpeed ?? defaultMoveSpeed"
+              @input="over.grid.moveSpeed = Number(($event.target as HTMLInputElement).value)" />
+            <output>{{ over.grid.moveSpeed ?? defaultMoveSpeed }} 格/秒</output>
+          </label>
         </template>
         <div v-if="selectedMark || ['brush', 'cone', 'light'].includes(tool)" class="swatches">
           <button v-for="color in colors" :key="color" :title="color" :aria-label="color"
@@ -484,22 +529,45 @@ onBeforeUnmount(api.stop)
         <template v-if="tool === 'fog'">
           <StripRange v-if="mode.endsWith('Brush')" label="迷雾笔刷" icon="paintbrush" :min="15" :max="400"
             :value="ink.brush" @change="ink.brush = $event" />
-          <button title="遮盖全图" aria-label="遮盖全图" @click="update({ op: 'draw', mark: {
+          <button class="fog-action" title="遮盖全图" aria-label="遮盖全图" @click="update({ op: 'draw', mark: {
             kind: 'fog', color: '#080c13', width: 2, points: [{ x: 0, y: 0 }, { x: state.board.width, y: state.board.height }],
-          } })"><Icon name="cloud-fog" /></button>
-          <button class="danger" aria-label="清除手动迷雾" :title="confirm === 'clearFog' ? '确认清除' : '清除手动迷雾'" @click="danger('clearFog')">
-            <Icon :name="confirm === 'clearFog' ? 'check' : 'cloud-off'" />
+          } })"><Icon name="cloud-fog" :size="15" />遮盖全图</button>
+          <button class="danger fog-action" :title="confirm === 'clearFog' ? '确认清除' : '清除手动迷雾'" @click="danger('clearFog')">
+            <Icon :name="confirm === 'clearFog' ? 'check' : 'cloud-off'" :size="15" />
+            {{ confirm === 'clearFog' ? '确认清除' : '清除手绘' }}
           </button>
         </template>
-        <template v-if="tool === 'light' || tool === 'fog'">
-          <button title="动态视野" aria-label="动态视野" :aria-pressed="scene.dynamic" :class="{ active: scene.dynamic }"
-            @click="light('dynamic')"><Icon name="scan-eye" /></button>
-          <button v-if="scene.dynamic" title="仅光源照明" aria-label="仅光源照明" :aria-pressed="scene.dark"
-            :class="{ active: scene.dark }" @click="light('dark')"><Icon name="sun-moon" /></button>
-          <button class="danger" :title="confirm === 'reset' ? '确认重置' : '重置探索记忆'" aria-label="重置探索记忆" @click="danger('reset')">
-            <Icon :name="confirm === 'reset' ? 'check' : 'rotate-ccw'" />
-          </button>
-        </template>
+        <section v-if="tool === 'light' || tool === 'fog'" class="vision" aria-label="迷雾与光照">
+          <div>
+            <button role="switch" aria-label="启用迷雾" :aria-checked="scene.fogEnabled !== false"
+              @click="light('fogEnabled', scene.fogEnabled === false)">启用迷雾</button>
+            <button @click="api.togglePreview"><Icon name="eye" :size="15" />玩家视角</button>
+          </div>
+          <div v-if="confirm === 'disable'" class="warning" role="alert">
+            玩家将看到全图
+            <button class="danger" @click="light('fogEnabled', false)">确认关闭</button>
+            <button @click="confirm = ''">取消</button>
+          </div>
+          <div>
+            <span>视野</span>
+            <button :class="{ active: !scene.dynamic }" :aria-pressed="!scene.dynamic" @click="light('dynamic', false)">仅手绘</button>
+            <button :class="{ active: scene.dynamic }" :aria-pressed="scene.dynamic" @click="light('dynamic', true)">动态视野</button>
+          </div>
+          <div v-if="scene.dynamic">
+            <span>照明</span>
+            <button :class="{ active: !scene.dark }" :aria-pressed="!scene.dark" @click="light('dark', false)">全局照明</button>
+            <button :class="{ active: scene.dark }" :aria-pressed="scene.dark" @click="light('dark', true)">仅光源</button>
+          </div>
+          <div aria-live="polite">
+            <span v-if="scene.fogEnabled === false">已关闭 · 玩家可见全图</span>
+            <span v-else-if="!scene.dynamic">仅手绘遮挡</span>
+            <span v-else-if="!eyes" class="warning">无棋子提供队伍视野</span>
+            <span v-else-if="scene.dark && !lights" class="warning">无已点亮光源</span>
+            <span v-else>视野 {{ eyes }} · 光源 {{ lights }}</span>
+            <button class="danger" @click="danger('reset')"><Icon name="rotate-ccw" :size="14" />
+              {{ confirm === 'reset' ? '确认重置' : '重置探索' }}</button>
+          </div>
+        </section>
       </ToolStrip>
       <TokenHud v-if="menu && !menu.form && selected.length && !state.preview" :key="menu.tokens.map((t) => t.id).join()"
         :menu="menu" :gm="gm" :api="api" :cam="cam" :over="over" :grid="grid"
@@ -594,15 +662,23 @@ onBeforeUnmount(api.stop)
             :save-as="templateMode === 'copy'" @close="templateMode = ''" />
         </div>
       </section>
-      <div v-if="state.canEdit && !state.preview" class="float history row">
-        <button title="撤销" :disabled="!state.undo" @click="update({ op: 'undo' })">
-          <Icon name="undo-2" />
+      <footer class="bottom-bars">
+      <div class="float history row">
+        <button class="fold" :aria-expanded="bars.bottom" :title="bars.bottom ? '收起底部栏' : '展开底部栏'"
+          :aria-label="bars.bottom ? '收起底部栏' : '展开底部栏'" @click="bars.bottom = !bars.bottom">
+          <Icon v-if="!bars.bottom" name="panel-bottom" />
+          <Icon :name="bars.bottom ? 'chevron-down' : 'chevron-up'" :size="15" />
         </button>
-        <button title="重做" :disabled="!state.redo" @click="update({ op: 'redo' })">
-          <Icon name="redo-2" />
-        </button>
+        <template v-if="bars.bottom && state.canEdit && !state.preview">
+          <button title="撤销" :disabled="!state.undo" @click="update({ op: 'undo' })">
+            <Icon name="undo-2" />
+          </button>
+          <button title="重做" :disabled="!state.redo" @click="update({ op: 'redo' })">
+            <Icon name="redo-2" />
+          </button>
+        </template>
       </div>
-      <div v-if="state.canEdit && !state.preview" class="float dock row">
+      <div v-if="bars.bottom && state.canEdit && !state.preview" class="float dock row">
         <button v-if="gm" :class="{ active: panel === 'maps' }" title="地图" @click="open('maps')">
           <Icon name="map" /><span>地图</span>
         </button>
@@ -613,12 +689,13 @@ onBeforeUnmount(api.stop)
           <Icon name="star" /><span>收藏</span>
         </button>
       </div>
-      <div class="float zoom row">
+      <div v-if="bars.bottom" class="float zoom row">
         <button title="缩小" @click="zoom(1 / 1.25)"><Icon name="minus" /></button>
         <button class="percent" title="适应地图" @click="fit">{{ Math.round(cam.z * 100) }}%</button>
         <button title="放大" @click="zoom(1.25)"><Icon name="plus" /></button>
         <button title="居中" @click="fit"><Icon name="maximize" :size="16" /></button>
       </div>
+      </footer>
       <Transition
         ><Library
           v-if="['maps', 'assets', 'favorites'].includes(panel)"

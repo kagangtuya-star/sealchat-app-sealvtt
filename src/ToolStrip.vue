@@ -4,11 +4,11 @@ import { choices, toolIcons, tools } from './interaction'
 import { clamp } from './model'
 import Icon from './Icon.vue'
 
-const props = defineProps<{ tool: string; mode: string; selected: boolean; combat: boolean }>()
+const props = defineProps<{ tool: string; mode: string; selected: boolean; combat: boolean; compact: boolean }>()
 defineEmits(['choose', 'close', 'remove', 'finish'])
 const strip = ref<HTMLElement>()
-const expanded = ref(true)
-const settings = computed(() => props.selected || (['brush', 'cone', 'light', 'fog', 'grid', 'weather'].includes(props.tool)
+const expanded = ref(!props.compact)
+const settings = computed(() => props.selected || ['light', 'fog'].includes(props.tool) || (['brush', 'cone', 'grid', 'weather'].includes(props.tool)
   && !['moveMark', 'erase'].includes(props.mode)))
 const position = ref<{ left: string; top: string }>()
 let drag: { dx: number; dy: number } | undefined
@@ -30,7 +30,7 @@ function start(e: PointerEvent) {
   drag = { dx: e.clientX - left, dy: e.clientY - top }
   ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
 }
-watch(() => [props.tool, props.selected], () => { expanded.value = true })
+watch(() => [props.tool, props.selected, props.compact], () => { expanded.value = !props.compact })
 const observer = new ResizeObserver(constrain)
 onMounted(() => {
   observer.observe(strip.value!)
@@ -70,12 +70,12 @@ onBeforeUnmount(() => {
 <style scoped>
 .strip {
   top: 74px;
-  left: 50%;
+  left: calc((100% - var(--notes)) / 2);
   transform: translateX(-50%);
   width: max-content;
   color: #d6e1de;
   background: #171e1dfc;
-  max-width: calc(100% - 16px);
+  max-width: calc(100% - var(--notes) - 16px);
   max-height: calc(100% - 88px);
   z-index: 3;
   overflow: auto;
@@ -101,6 +101,12 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--line);
 }
 .strip-settings:has(.grid-fields, .weather-fields) { max-width: 484px; }
+:global(main.compact .strip) { max-height: min(42dvh, calc(100% - 120px)); }
+:global(main.compact:not(.top-open) .strip:not(.placed, .below-combat)) {
+  top: var(--edge);
+  left: calc((100% - var(--notes) + 56px) / 2);
+  max-width: calc(100% - var(--notes) - 72px);
+}
 @media (max-width: 880px) {
   .strip.below-combat { max-height: calc(100% - 128px); }
   .strip:not(.placed) { top: 58px; }
