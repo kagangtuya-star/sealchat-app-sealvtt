@@ -3,6 +3,7 @@ import {
   initialScene,
   packMask,
   privileged,
+  walls,
   type Asset,
   type Board,
   type Catalog,
@@ -14,7 +15,9 @@ import {
 import { allow, asset, clone, copyName, copyOf, edit, fresh, grid, newBoard, requireThat, uid } from './actions.ts'
 import { explore, lightingFrame, sight } from './sight.ts'
 import { notes } from './notes.ts'
-import { assignFolder, destination, editFolder, editTemplate, migrateFolders, publicTemplate } from './templates.ts'
+import { assignFolder, destination, editFolder, editTemplate, mapLibrary, migrateFolders, publicTemplate } from './templates.ts'
+import { geometry, maxGeometry, packScene, unpackScene, type PackedScene } from '../src/geometry.ts'
+import { registerImports } from './imports.ts'
 import type { ChannelAppBackendContext, SealChatBackendApi } from '@sealchat/channel-app-sdk'
 
 type Doc<T> = { value: T; revision: number; key: string }
@@ -22,41 +25,98 @@ declare const sealchat: SealChatBackendApi
 const db = sealchat.storage
 const read = async <T>(key: string, value: T) => (await db.get<T>(key)) ?? { key, revision: 0, value }
 const save = <T>(doc: Doc<T>) => db.set(doc.key, doc.value, { ifRevision: doc.revision })
-function saveCatalog(doc: Doc<Catalog>) {
-  const c = doc.value
-  requireThat(JSON.stringify(c).replace(/[^\x00-\x7f]/g, 'xxx').length < 65000, 'LIBRARY_FULL', '素材库已满，请精简模板或素材')
-  return save(doc)
+const bytesOf = (s: string) => s.replace(/[^\x00-\x7f]/g, 'xxx').length
+type Library = Doc<Catalog> & { parts?: string[] }
+// Never send half a UTF-16 pair through the host's UTF-8 storage or RPC bridge.
+function chunk(data: string, offset: number, length: number) {
+  const end = offset + length
+  return data.slice(offset, /[\ud800-\udbff]/.test(data.charAt(end - 1)) ? end - 1 : end)
 }
-const refresh = () => sealchat.events.publishChannel('vtt.changed', {})
-type Stored = { assets: string[]; data?: Scene; parts?: string[] }
-async function load(doc: Doc<Stored>, board: Board): Promise<Scene> {
-  if (!doc.value.parts) return doc.value.data || initialScene(board)
+async function splitParts(prefix: string, data: string, parts: string[]) {
+  const id = uid()
+  for (let i = 0; i < data.length;) {
+    const key = `${prefix}:${id}:${i}`
+    const part = chunk(data, i, 14000)
+    await db.set(key, part)
+    parts.push(key)
+    i += part.length
+  }
+}
+async function joinParts(keys:string[]) {
   let data = ''
-  for (const key of doc.value.parts) {
+  for (const key of keys) {
     const part = await db.get<string>(key)
-    requireThat(part, 'REVISION_CONFLICT', '场景已更新，请刷新')
+    requireThat(part, 'REVISION_CONFLICT', '数据已更新，请刷新')
     data += part.value
   }
   return JSON.parse(data)
 }
+async function libraryDoc():Promise<Library> {
+  const doc = await read<Catalog | {parts:string[]}>('library',initialCatalog())
+  if ('parts' in doc.value) return {...doc,parts:doc.value.parts,value:await joinParts(doc.value.parts)}
+  return {...doc,value:doc.value}
+}
+async function saveCatalog(doc: Library) {
+  const data = JSON.stringify(doc.value)
+  requireThat(bytesOf(data) < 420000, 'LIBRARY_FULL', '素材库已满，请精简模板或素材')
+  const parts:string[] = []
+  try {
+    if (bytesOf(data) > 58000) await splitParts('lib', data, parts)
+    await db.set(doc.key, parts.length ? {parts} : doc.value, {ifRevision:doc.revision})
+  } catch(e) {
+    for (const key of parts) await db.delete(key).catch(()=>null)
+    throw e
+  }
+  for (const key of doc.parts || []) await db.delete(key).catch(()=>null)
+}
+const refresh = () => sealchat.events.publishChannel('vtt.changed', {})
+type Stored = { assets: string[]; data?: PackedScene; parts?: string[]; initialized?: boolean }
+async function unpack(doc: Doc<Stored>, board: Board): Promise<Scene> {
+  const data = doc.value.parts ? await joinParts(doc.value.parts) : doc.value.data
+  return data ? unpackScene(data) : initialScene(board)
+}
+// Before world templates, switching always wrote revision 1. Only an untouched
+// import can supply geometry; never take play state from a different channel.
+function legacyScene(doc: Doc<Stored>, id: string) {
+  return doc.key.endsWith(':' + id) && doc.revision === 1 && !doc.value.initialized
+}
+async function load(doc: Doc<Stored>, board: Board): Promise<Scene> {
+  const local = await unpack(doc, board)
+  if (!board.owner || doc.value.initialized || local.marks.some(geometry)) return local
+  const seed = await db.get<Stored>(`seed:${board.id}`)
+  if (seed && !doc.revision) {
+    const scene = await unpack(seed, board)
+    scene.grid = { ...board.grid }
+    return scene
+  }
+  if (!board.importKey) return local
+  let source = seed
+  if (!source) {
+    const { items } = await db.list({ prefix: 'scene:', limit: 256 })
+    source = (items as Doc<Stored>[]).find(d => d.key !== doc.key && legacyScene(d, board.id) &&
+      (d.value.parts?.length || d.value.data?.marks.length)) || null
+  }
+  if (source) {
+    const original = await unpack(source, board)
+    local.marks.push(...original.marks.filter(geometry))
+    if (doc.revision <= 1) local.dark = original.dark
+  }
+  return local
+}
 // Large scenes are written copy-on-write. The index CAS is the commit point.
 async function store(doc: Doc<Stored>, scene: Scene) {
-  const data = JSON.stringify(scene)
-  const bytes = data.replace(/[^\x00-\x7f]/g, 'xxx').length
-  requireThat(bytes < 88000, 'SCENE_FULL', '场景已满，请精简绘制或棋子')
+  const packed = packScene(scene)
+  const data = JSON.stringify(packed)
+  const bytes = bytesOf(data)
+  const segments = scene.marks.filter(geometry).length
+  requireThat(bytes < 240000 && segments <= maxGeometry && scene.marks.length-segments <= 350 &&
+    scene.pieces.length <= 150, 'SCENE_FULL', '场景已满，请精简绘制或棋子')
   const previous = doc.value.parts || []
   const assets = Array.from(new Set(scene.pieces.map((t) => t.asset)))
   const parts: string[] = []
   try {
-    if (bytes > 58000) {
-      const id = uid()
-      for (let n = 0; n < data.length; n += 15000) {
-        const key = `part:${id}:${n}`
-        await db.set(key, data.slice(n, n + 15000))
-        parts.push(key)
-      }
-    }
-    doc.value = parts.length ? { assets, parts } : { assets, data: scene }
+    if (bytes > 58000) await splitParts('part', data, parts)
+    doc.value = { assets, initialized: true, ...(parts.length ? { parts } : { data: packed }) }
     const res = await save(doc)
     for (const key of previous) await db.delete(key).catch(() => null)
     return res.revision
@@ -144,13 +204,42 @@ function restore(
     else if (replacement) list.push(clone(replacement))
   }
 }
-async function dropScene(channel: string, id: string) {
-  const key = `scene:${channel}:${id}`
-  const doc = await db.get<Stored>(key)
-  if (doc) await db.delete(key)
-  for (const k of doc?.value.parts || []) await db.delete(k)
-  rooms.delete(key)
-  if (activeBoards.get(channel)?.board.id === id) activeBoards.delete(channel)
+async function storeSeed(id: string, scene: Scene) {
+  await store({ key: `seed:${id}`, revision: 0, value: { assets: [] } }, scene)
+}
+async function dropStored(doc: Doc<Stored>) {
+  await db.delete(doc.key, { ifRevision: doc.revision })
+  for (const k of doc.value.parts || []) await db.delete(k)
+  rooms.delete(doc.key)
+}
+async function dropSeed(id: string) {
+  const seed = await db.get<Stored>(`seed:${id}`)
+  if (seed) await dropStored(seed)
+}
+
+async function references(channel: string, maps: boolean) {
+  const { items } = await db.list({ prefix: 'scene:', limit: 256 })
+  const scenes = items as Doc<Stored>[]
+  if (!maps) {
+    const seeds = await db.list({ prefix: 'seed:', limit: 256 })
+    scenes.push(...seeds.items as Doc<Stored>[])
+  }
+  const active = maps ? (await db.list({ prefix: 'active:', limit: 256 })).items : []
+  const others = (id: string) => scenes.filter(d => d.key.endsWith(':' + id) && d.key !== `scene:${channel}:${id}`)
+  return {
+    used(a: Asset) {
+      if (!maps) return scenes.some(d => d.value.assets.includes(a.id))
+      return active.some(d => d.key !== `active:${channel}` && d.value === a.id) ||
+        others(a.id).some(d => !a.importKey || !legacyScene(d, a.id))
+    },
+    async remove(id: string) {
+      // Only delete the exact versions checked for use, never a subsequent edit.
+      for (const d of scenes) if (d.key.endsWith(':' + id)) await dropStored(d)
+      await dropSeed(id)
+      rooms.delete(`scene:${channel}:${id}`)
+      if (activeBoards.get(channel)?.board.id === id) activeBoards.delete(channel)
+    },
+  }
 }
 const label = (v: unknown, max: number) => {
   requireThat(typeof v === 'string' && v.trim() && v.length <= max, 'INVALID_PARAMS', '名称无效')
@@ -171,27 +260,12 @@ async function manage(
   if (isMap) allow(libraryManager)
   const list: Asset[] = isMap ? catalog.maps : catalog.assets
   const mine = (a: Asset) => libraryManager || a.owner === user
-  catalog.folders ??= { maps: [], assets: [] }
-  const folders = catalog.folders[library as 'maps' | 'assets']
+  let refs: Awaited<ReturnType<typeof references>> | undefined
   const done: string[] = [],
     created: string[] = [],
     skipped: Skip[] = [],
     removed: string[] = []
-  if (input.op === 'renameFolder') {
-    const from = label(input.from, 32),
-      to = label(input.to, 32)
-    const inside = list.filter((a) => a.folder === from)
-    requireThat(folders.includes(from) || inside.length, 'NOT_FOUND', '文件夹不存在')
-    requireThat(!folders.includes(to) && !list.some((a) => a.folder === to), 'INVALID_PARAMS', '文件夹已存在')
-    allow(inside.every(mine))
-    for (const a of inside) a.folder = to
-    catalog.folders[library as 'maps' | 'assets'] = folders.map((f) => (f === from ? to : f))
-  } else if (input.op === 'deleteFolder') {
-    const name = label(input.name, 32)
-    requireThat(!list.some((a) => a.folder === name), 'NOT_EMPTY', '文件夹不为空')
-    requireThat(folders.includes(name), 'NOT_FOUND', '文件夹不存在')
-    catalog.folders[library as 'maps' | 'assets'] = folders.filter((f) => f !== name)
-  } else {
+  {
     const ids = input.ids
     requireThat(
       Array.isArray(ids) && ids.length > 0 && ids.length <= 200 &&
@@ -217,22 +291,15 @@ async function manage(
         for (const a of targets) {
           const folder = a.owner ? a.folder : isMap ? '我的地图' : '我的上传'
           const copy = copyOf(libraryManager ? a : publicTemplate(a), user, copyName(list, a.name), folder)
-          if (!isMap && !a.owner) assignFolder(copy, destination(migrateFolders(catalog), undefined, folder, user))
+          if (!a.owner) assignFolder(copy, destination(isMap ? mapLibrary(catalog).tokenFolders! : migrateFolders(catalog), undefined, folder, user))
           list.splice(list.indexOf(a) + 1, 0, copy)
           done.push(a.id)
           created.push(copy.id)
         }
         break
       case 'move': {
-        if (!isMap) {
-          const target = destination(migrateFolders(catalog), input.folderId, input.folder, user)
-          each(a => assignFolder(a, target))
-          break
-        }
-        const folder = label(input.folder, 32)
-        if (!folders.includes(folder) && !list.some((a) => a.folder === folder))
-          requireThat(folders.length < 100, 'INVALID_PARAMS', '文件夹数量已达上限')
-        each((a) => (a.folder = folder))
+        const target = destination(isMap ? mapLibrary(catalog).tokenFolders! : migrateFolders(catalog), input.folderId, input.folder, user)
+        each(a => assignFolder(a, target))
         break
       }
       case 'rename': {
@@ -253,12 +320,9 @@ async function manage(
         break
       }
       case 'delete': {
-        const { items } = await db.list({ prefix: 'scene:', limit: 256 })
+        refs = await references(channel, isMap)
         for (const a of targets) {
-          const used = isMap
-            ? items.some((d) => d.key.endsWith(':' + a.id) && d.key !== `scene:${channel}:${a.id}`)
-            : items.some((d) => (d.value as Stored).assets?.includes(a.id))
-          const code = !a.owner ? 'BUILTIN' : !mine(a) ? 'PERMISSION_DENIED' : used ? 'IN_USE' : ''
+          const code = !a.owner ? 'BUILTIN' : !mine(a) ? 'PERMISSION_DENIED' : refs.used(a) ? 'IN_USE' : ''
           if (code) skipped.push({ id: a.id, code })
           else {
             list.splice(list.indexOf(a), 1)
@@ -272,9 +336,9 @@ async function manage(
         requireThat(false)
     }
   }
-  if (done.length || input.op !== 'library') {
+  if (done.length) {
     await saveCatalog(catalogDoc)
-    if (isMap) for (const id of removed) await dropScene(channel, id)
+    if (isMap && refs) for (const id of removed) await refs.remove(id)
     await sealchat.events.publish('vtt.changed', {})
   }
   return { done, created, skipped }
@@ -294,11 +358,22 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   const canEdit = gm || actor.canSendMessage
   if (op !== 'read') allow(canEdit)
   const channel = ctx.channelId
-  const catalogDoc = await read<Catalog>('library', initialCatalog())
+  const catalogDoc = await libraryDoc()
   const catalog = catalogDoc.value
   const tree = migrateFolders(catalog)
+  const mapView = mapLibrary(catalog)
   const active = await read(`active:${channel}`, 'Grass')
   const board = catalog.maps.find((b) => b.id === active.value) || catalog.maps[0]
+  if (op === 'exportMap') {
+    allow(gm)
+    const target = catalog.maps.find(m => m.id === input.id)
+    requireThat(target)
+    const scene = await load(await read<Stored>(`scene:${channel}:${target.id}`, { assets: [] }), target)
+    return {
+      board: { ...target, grid: scene.grid },
+      walls: scene.marks.filter(m => walls.includes(m.kind)).map(({ kind, open, points }) => ({ kind, open, points })),
+    }
+  }
   if (op === 'favorite' || op === 'read') {
     const doc = await read<string[]>(`fav:${user}`, [])
     if (op === 'favorite') {
@@ -320,6 +395,13 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
     }
     input.favorites = doc.value
   }
+  if (input.library === 'maps' && ['createFolder','renameFolder','deleteFolder','moveFolder'].includes(op)) {
+    allow(libraryManager)
+    const id = editFolder(mapView,input,user,true)
+    await saveCatalog(catalogDoc)
+    await sealchat.events.publish('vtt.changed', {})
+    return {id}
+  }
   if (op === 'tokenPreset' || (input.library === 'assets' &&
     ['createFolder', 'renameFolder', 'deleteFolder', 'moveFolder', 'copyFolder'].includes(op))) {
     if (op === 'tokenPreset') fresh(input.catalogRevision === catalogDoc.revision)
@@ -330,7 +412,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
     await sealchat.events.publish('vtt.changed', {})
     return { id }
   }
-  if (op === 'library' || op === 'renameFolder' || op === 'deleteFolder')
+  if (op === 'library')
     return manage(catalogDoc, input, { user, channel, libraryManager })
   if (
     op === 'asset' ||
@@ -338,26 +420,18 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
     op === 'deleteAsset' ||
     op === 'deleteMap' ||
     op === 'rename' ||
-    op === 'createFolder' ||
     op === 'folder' ||
     op === 'template'
   ) {
     const isMap = ['map', 'deleteMap', 'rename', 'template'].includes(op) ||
-      ((op === 'folder' || op === 'createFolder') && input.library === 'maps')
+      (op === 'folder' && input.library === 'maps')
     if (isMap) allow(libraryManager)
     const list: Asset[] = isMap ? catalog.maps : catalog.assets
     const target = list.find((a) => a.id === input.id)
     let id = input.id
-    if (op === 'createFolder') {
-      requireThat(input.library === 'maps' || input.library === 'assets')
-      requireThat(typeof input.name === 'string' && input.name.trim() && input.name.length <= 32)
-      const name = input.name.trim()
-      catalog.folders ??= { maps: [], assets: [] }
-      const folders = catalog.folders[isMap ? 'maps' : 'assets']
-      requireThat(!folders.includes(name) && !list.some((a) => a.folder === name), 'INVALID_PARAMS', '文件夹已存在')
-      requireThat(folders.length < 100, 'INVALID_PARAMS', '文件夹数量已达上限')
-      folders.push(name)
-    } else if (op === 'asset' || op === 'map') {
+    let imported: Scene | undefined
+    let refs: Awaited<ReturnType<typeof references>> | undefined
+    if (op === 'asset' || op === 'map') {
       const a =
         op === 'map'
           ? newBoard(
@@ -366,7 +440,13 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
               catalog.maps.find((b) => b.id === input.base),
             )
           : asset(input, user)
-      if (!isMap) assignFolder(a, destination(tree, input.folderId, a.folder, user))
+      assignFolder(a, destination(isMap ? mapView.tokenFolders! : tree, input.folderId, a.folder, user))
+      if (op === 'map' && input.walls !== undefined) {
+        requireThat(!input.base && Array.isArray(input.walls))
+        imported = initialScene(a as Board)
+        if (input.walls.length) edit(imported, a as Board, catalog, gm,
+          { op: 'walls', items: input.walls, replace: false }, () => false)
+      }
       list.push(a)
       id = a.id
     } else {
@@ -379,20 +459,22 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
       } else if (op === 'rename' || op === 'folder') {
         requireThat(typeof input.name === 'string' && input.name.trim() && input.name.length <= 48)
         if (op === 'rename') target.name = input.name.trim()
-        else if (isMap) target.folder = input.name.trim()
-        else assignFolder(target, destination(tree, input.folderId, input.name, user))
+        else assignFolder(target, destination(isMap ? mapView.tokenFolders! : tree, input.folderId, input.name, user))
       } else {
         allow(target.owner)
-        const { items } = await db.list({ prefix: 'scene:', limit: 256 })
-        if (isMap) {
-          const others = items.filter((d) => d.key.endsWith(':' + id) && d.key !== `scene:${channel}:${id}`)
-          requireThat(!others.length, 'IN_USE', '其他频道正在使用该地图')
-        } else requireThat(!items.some((d) => (d.value as Stored).assets.includes(id)), 'IN_USE', '已有场景使用该素材')
+        refs = await references(channel, isMap)
+        requireThat(!refs.used(target), 'IN_USE', isMap ? '其他频道正在使用或保有进度' : '已有场景或模板使用该素材')
         list.splice(list.indexOf(target), 1)
       }
     }
-    await saveCatalog(catalogDoc)
-    if (op === 'deleteMap') await dropScene(channel, id)
+    if (imported) await storeSeed(id, imported)
+    try {
+      await saveCatalog(catalogDoc)
+    } catch (e) {
+      if (imported) await dropSeed(id)
+      throw e
+    }
+    if (op === 'deleteMap' && refs) await refs.remove(id)
     await sealchat.events.publish('vtt.changed', {})
     return { id }
   }
@@ -400,8 +482,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
     allow(gm)
     const chosen = catalog.maps.find((b) => b.id === input.id)
     requireThat(chosen)
-    const target = await read<Stored>(`scene:${channel}:${chosen.id}`, { assets: [] })
-    if (!target.revision) await store(target, initialScene(chosen))
+    // Reading a map is not a channel edit. Keep the world template until the first write.
     active.value = chosen.id
     const saved = await save(active)
     rooms.get(`scene:${channel}:${board.id}`)?.leases.clear()
@@ -418,7 +499,8 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   const room = roomFor(key)
   if ((activeBoards.get(channel)?.revision ?? -1) <= active.revision)
     activeBoards.set(channel, { board, revision: active.revision })
-  if (!room.current || room.current.revision !== doc.revision) {
+  if (!room.current || room.current.revision !== doc.revision ||
+    (!doc.revision && JSON.stringify(room.current.scene.grid) !== JSON.stringify(board.grid))) {
     const raw = await load(doc, board)
     // Before the split, every positive range was a party vision source.
     for (const p of raw.pieces) p.shareVision ??= p.sight > 0
@@ -462,7 +544,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
     return { ...base, scene, mask, edges, catalog: {
       assets: full && libraryManager ? catalog.assets : catalog.assets.map(publicTemplate),
       tokenFolders: full && libraryManager ? tree : tree.map(publicTemplate),
-      maps: full ? catalog.maps : [],
+      maps: full ? catalog.maps : [], mapFolders: full ? catalog.mapFolders : [],
       folders: { assets: catalog.folders?.assets || [], maps: full ? catalog.folders?.maps || [] : [] },
     } }
   }
@@ -499,8 +581,11 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   let id: string | string[] | undefined
   if (undo || op === 'redo') restore(scene, from[from.length - 1], undo, gm, board, busy)
   else id = edit(scene, board, catalog, gm, input, busy)
-  requireThat(scene.pieces.length <= 150 && scene.marks.length <= 350, 'SCENE_FULL', '场景对象过多')
+  requireThat(scene.pieces.length <= 150, 'SCENE_FULL', '场景对象过多')
   const projected = explore(scene, board, true)
+  if (board.importKey && legacyScene(doc, board.id) && old.marks.some(geometry) && !(await db.get(`seed:${board.id}`))) {
+    await storeSeed(board.id, { ...initialScene(board), marks: old.marks.filter(geometry), dark: old.dark })
+  }
   const revision = await store(doc, scene)
   room.previous = snapshot
   room.current = { revision, scene, projected }
@@ -518,7 +603,22 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   await refresh()
   return { id, revision }
 }
-sealchat.rpc.handle('vtt', rpc)
+sealchat.rpc.handle('vtt', async (ctx,input:any) => {
+  const result:any = await rpc(ctx,input)
+  if (input.op !== 'read' || !input.paged || result.unchanged) return result
+  if (result.scene) result.scene = packScene(result.scene)
+  const json = JSON.stringify(result)
+  if (bytesOf(json) < 108000) return result
+  // Recompute the authorized projection on every page, including after a role change.
+  const offset = input.offset ?? 0
+  requireThat(Number.isInteger(offset) && offset >= 0 && offset < json.length)
+  const stamp = JSON.stringify([result.uid,result.board.id,result.revision,result.catalogRevision,
+    result.gm,result.libraryManager,result.canEdit,result.preview,result.favorites,result.undo,result.redo,json.length])
+  if (offset) fresh(input.stamp === stamp)
+  const page = chunk(json, offset, 28000)
+  return {page,stamp,next:offset+page.length<json.length ? offset+page.length : 0}
+})
+registerImports(sealchat, libraryDoc, saveCatalog, storeSeed, dropSeed)
 sealchat.rpc.handle('notes', notes)
 
 // Frames never load a scene. A cold worker must be primed by a reliable read.

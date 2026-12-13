@@ -4,6 +4,21 @@
   "id": "sealchat.app.sealchat-vtt",
   "name": "SealChat VTT",
   "version": "0.1.0",
+  "interop": {
+    "apiVersion": "1.0.0",
+    "exports": {
+      "rpc": {
+        "import.inspect": { "access": "read" },
+        "import.prepare": { "access": "read" },
+        "import.status": { "access": "read" },
+        "import.folders": { "access": "write" },
+        "import.tokens": { "access": "write" },
+        "import.map": { "access": "write" },
+        "import.geometry": { "access": "write" },
+        "import.commit": { "access": "write" }
+      }
+    }
+  },
   "frontend": {
     "entry": "frontend/index.html",
     "capabilities": [

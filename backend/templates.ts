@@ -17,7 +17,16 @@ export function migrateFolders(c: Catalog): TokenFolder[] {
   return tree
 }
 
-function nameOf(value: unknown, max = 32) {
+// Share the tree operations, but keep map and token namespaces independent.
+export function mapLibrary(c: Catalog): Catalog {
+  c.folders ??= { assets: [], maps: [] }
+  const view: Catalog = { maps: [], assets: c.maps, tokenFolders: c.mapFolders,
+    folders: { maps: [], assets: c.folders.maps } }
+  c.mapFolders = migrateFolders(view)
+  return view
+}
+
+function nameOf(value: unknown, max = 64) {
   requireThat(typeof value === 'string' && value.trim() && value.length <= max, 'INVALID_PARAMS', '名称无效')
   return value.trim()
 }
@@ -26,7 +35,7 @@ function folder(tree: TokenFolder[], id: string) {
   requireThat(node, 'NOT_FOUND', '文件夹不存在')
   return node
 }
-function create(tree: TokenFolder[], name: string, parentId: string, owner: string) {
+export function create(tree: TokenFolder[], name: string, parentId: string, owner: string) {
   if (parentId) folder(tree, parentId)
   requireThat(tree.length < 100, 'INVALID_PARAMS', '文件夹数量已达上限')
   requireThat(ancestors(tree, parentId).length < 5, 'INVALID_PARAMS', '文件夹最多五层')
@@ -103,6 +112,12 @@ export function editFolder(c: Catalog, input: any, user: string, manager: boolea
 }
 
 export function publicTemplate<T extends Asset | TokenFolder>(target: T): T {
+  if ('url' in target && (target.importKey || target.portrait)) {
+    const visible = { ...target }
+    if ('importKey' in visible) delete visible.importKey
+    if ('portrait' in visible) delete visible.portrait
+    target = visible
+  }
   if (!target.preset) return target
   const preset = { ...target.preset }
   for (const k of managerFields) delete preset[k]

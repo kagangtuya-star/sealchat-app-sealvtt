@@ -47,19 +47,16 @@ const tabEntries = computed(() =>
   props.tab === 'favorites' ? entries.value.filter((a) => state.value!.favorites.includes(a.id)) : entries.value,
 )
 const template = ref<{ assets?: Asset[]; folder?: TokenFolder }>()
-const tree = computed(() => maps.value ? [] : state.value!.catalog.tokenFolders || [])
+const tree = computed(() => (maps.value ? state.value!.catalog.mapFolders : state.value!.catalog.tokenFolders) || [])
 const current = computed(() => tree.value.find(f => f.id === folder.value))
 const path = computed(() => ancestors(tree.value, folder.value))
 const collapsed = ref(new Set<string>())
-const location = (a: Asset) => maps.value ? a.folder : a.folderId || ''
+const location = (a: Asset) => a.folderId || ''
 const folderList = computed(() => {
   const counts = new Map<string, number>()
   for (const a of tabEntries.value) counts.set(location(a), (counts.get(location(a)) || 0) + 1)
   const rows: { id: string; name: string; title: string; depth: number; count: number; children: boolean; visible: boolean; preset?: boolean }[] = []
-  if (maps.value) {
-    for (const name of new Set([...(state.value!.catalog.folders?.maps || []), ...counts.keys()]))
-      rows.push({ id: name, name, title: name, depth: 0, count: counts.get(name) || 0, children: false, visible: true })
-  } else {
+  {
     function visit(parent: string, depth: number, prefix: string, visible: boolean) {
       for (const f of tree.value.filter(f => f.parentId === parent)) {
         const title = prefix + f.name
@@ -82,7 +79,7 @@ const draggingTokens = ref(false)
 const moving = ref(false)
 const parent = ref('')
 async function moveFolder(id: string, parentId: string) {
-  if (await update({ op: 'moveFolder', library: 'assets', id, parentId })) {
+  if (await update({ op: 'moveFolder', library: library.value, id, parentId })) {
     moving.value = false
     collapsed.value.delete(parentId)
     folder.value = id
@@ -122,7 +119,7 @@ const canRenameFolder = computed(
 )
 const canDeleteFolder = computed(
   () => canRenameFolder.value && !inFolder.value.length &&
-    (maps.value ? !!state.value!.catalog.folders?.maps.includes(folder.value) : !tree.value.some(f => f.parentId === folder.value)),
+    !tree.value.some(f => f.parentId === folder.value),
 )
 const byIds = (ids: string[]) => entries.value.filter((a) => ids.includes(a.id))
 const formItems = computed(() => byIds(formIds.value).filter(form.value === 'delete' ? deletable : manageable))
@@ -169,7 +166,7 @@ function summarize(verb: string, done: number, skipped: Skip[], names: Map<strin
     const groups = new Map<string, string[]>()
     for (const s of skipped) groups.set(s.code, [...(groups.get(s.code) || []), names.get(s.id) || s.id])
     text += `；跳过 ${skipped.length} 项：` + Array.from(groups, ([code, list]) =>
-      `${reasons[code] || code}（${list.slice(0, 3).join('、')}${list.length > 3 ? ' 等' : ''}）`).join('，')
+      `${code === 'IN_USE' && maps.value ? '其他频道正在使用或保有进度' : reasons[code] || code}（${list.slice(0, 3).join('、')}${list.length > 3 ? ' 等' : ''}）`).join('，')
   }
   notify(text, skipped.length ? 'warn' : 'ok')
 }
@@ -246,6 +243,7 @@ async function submitForm(payload: Record<string, unknown>) {
   const r = await batch(kind, allowed.map((a) => a.id), payload)
   if (!r) return
   form.value = ''
+  if (kind === 'delete') clear()
   summarize(verbs[kind], r.done.length, [...local, ...r.skipped], names)
 }
 function actionsFor(items: Asset[]): Action[] {
@@ -440,7 +438,7 @@ async function dropOn(e: DragEvent, name: string) {
   const allowed = items.filter(manageable)
   const names = new Map(items.map((a) => [a.id, a.name]))
   const local = items.filter((a) => !allowed.includes(a)).map((a) => ({ id: a.id, code: 'PERMISSION_DENIED' }))
-  const r = allowed.length ? await batch('move', allowed.map((a) => a.id), maps.value ? { folder: name } : { folderId: name }) : undefined
+  const r = allowed.length ? await batch('move', allowed.map((a) => a.id), { folderId: name }) : undefined
   summarize('移动', r?.done.length || 0, [...local, ...(r?.skipped || [])], names)
 }
 function key(e: KeyboardEvent) {
@@ -518,7 +516,7 @@ async function saveFolder() {
     ? value === (current.value?.name || folder.value) || (await update({ op: 'renameFolder', library: library.value, id: current.value?.id, from: folder.value, to: value }))
     : await update({ op: 'createFolder', library: library.value, parentId: current.value?.id, name: value })
   if (r) {
-    folder.value = maps.value ? value : r.id || folder.value
+    folder.value = r.id || folder.value
     query.value = folderEdit.value = ''
   }
 }
@@ -580,13 +578,13 @@ async function deleteFolder() {
       <template v-if="canRenameFolder">
         <button title="移动文件夹" @click="moving = !moving; parent = current.parentId; folderEdit = ''"><Icon name="folder-input" /></button>
         <button class="narrow danger" title="删除空文件夹" :disabled="!canDeleteFolder" @click="deleteFolder"><Icon name="trash-2" /></button>
-        <button title="默认棋子属性" :class="{ active: !!current.preset }" @click="template = { folder: current }"><Icon name="settings" /></button>
+        <button v-if="!maps" title="默认棋子属性" :class="{ active: !!current.preset }" @click="template = { folder: current }"><Icon name="settings" /></button>
       </template>
-      <button v-if="folderTools" title="文件夹操作" @click="folderMenu($event, folder)"><Icon name="ellipsis-vertical" /></button>
+      <button v-if="folderTools && !maps" title="文件夹操作" @click="folderMenu($event, folder)"><Icon name="ellipsis-vertical" /></button>
     </div>
     <form v-if="moving && current" class="row" @submit.prevent="moveFolder(folder, parent)" @keydown.esc.stop.prevent="moving = false">
       <select v-model="parent" aria-label="上级文件夹">
-        <option value="">棋子库根目录</option>
+        <option value="">{{ maps ? '地图库' : '棋子库' }}根目录</option>
         <option v-for="f in folderList" :key="f.id" :value="f.id"
           :disabled="ancestors(tree, f.id).some(n => n.id === folder) || f.depth >= 4">{{ f.title }}</option>
       </select>
@@ -594,7 +592,7 @@ async function deleteFolder() {
       <button type="button" @click="moving = false">取消</button>
     </form>
     <form v-if="folderEdit" class="row" @submit.prevent="saveFolder" @keydown.esc.stop.prevent="folderEdit = ''">
-      <input ref="folderInput" v-model="folderName" aria-label="文件夹名称" placeholder="文件夹名称" maxlength="32" required />
+      <input ref="folderInput" v-model="folderName" aria-label="文件夹名称" placeholder="文件夹名称" maxlength="64" required />
       <button class="primary" :disabled="!folderName.trim()">{{ folderEdit === 'new' ? '创建' : '重命名' }}</button>
       <button type="button" @click="folderEdit = ''">取消</button>
     </form>
@@ -677,7 +675,7 @@ async function deleteFolder() {
         <button title="重命名文件夹" :disabled="!canRenameFolder" @click="editFolder('rename')"><Icon name="folder-pen" :size="15" /></button>
         <button title="删除空文件夹" class="danger" :disabled="!canDeleteFolder" @click="deleteFolder"><Icon name="trash-2" :size="15" /></button>
       </template>
-      <button v-if="current && folderTools" title="放置全部棋子" :disabled="!inFolder.length" @click="emit('spawn', [], current.id)">
+      <button v-if="!maps && current && folderTools" title="放置全部棋子" :disabled="!inFolder.length" @click="emit('spawn', [], current.id)">
         <Icon name="map-pin" :size="16" />
       </button>
       <label v-if="!maps" class="numbering" :class="{ enabled: numbering !== 'off' }"

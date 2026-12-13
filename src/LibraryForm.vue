@@ -40,7 +40,7 @@ const names = computed(() =>
 )
 const valid = computed(() => {
   if (!props.items.length) return false
-  if (props.kind === 'move') return !props.maps && !target.value
+  if (props.kind === 'move') return !target.value
     ? !!newFolder.value.trim() : !!target.value.trim() && target.value.length <= 32
   if (props.kind === 'rename') return names.value.every((n) => n && n.length <= 64) && Number.isInteger(start.value)
   if (props.kind === 'grid')
@@ -50,7 +50,7 @@ const valid = computed(() => {
 const skippedNote = computed(() => (props.skipped ? `，跳过 ${props.skipped} 项（内置或无权限）` : ''))
 function submit() {
   if (!valid.value) return
-  if (props.kind === 'move') emit('submit', props.maps ? { folder: target.value.trim() } :
+  if (props.kind === 'move') emit('submit',
     target.value ? { folderId: target.value } : { folder: newFolder.value.trim() })
   else if (props.kind === 'rename')
     emit('submit', { names: Object.fromEntries(props.items.map((a, i) => [a.id, names.value[i]])) })
@@ -64,14 +64,11 @@ onMounted(() => nextTick(() => root.value?.querySelector<HTMLElement>('input, bu
     <template v-if="kind === 'move'">
       <span>将 {{ items.length }} 项移动到{{ skippedNote }}</span>
       <div class="row">
-        <select v-if="!maps" v-model="target" aria-label="目标文件夹">
+        <select v-model="target" aria-label="目标文件夹">
           <option v-for="f in paths" :key="f.id" :value="f.id">{{ f.title }}</option>
           <option value="">新建根目录…</option>
         </select>
-        <input v-else v-model="target" list="library-folders" maxlength="32" required aria-label="目标文件夹"
-          placeholder="选择或输入新文件夹" />
-        <input v-if="!maps && !target" v-model="newFolder" maxlength="32" required aria-label="新文件夹名称" placeholder="新文件夹名称" />
-        <datalist v-if="maps" id="library-folders"><option v-for="f in folders" :key="f" :value="f" /></datalist>
+        <input v-if="!target" v-model="newFolder" maxlength="64" required aria-label="新文件夹名称" placeholder="新文件夹名称" />
         <button class="primary" :disabled="!valid"><Icon name="folder-input" />移动</button>
         <button type="button" @click="emit('cancel')">取消</button>
       </div>
@@ -134,7 +131,7 @@ onMounted(() => nextTick(() => root.value?.querySelector<HTMLElement>('input, bu
       </div>
     </template>
     <div v-else class="row danger">
-      <span class="wrap-text">删除 {{ items.length }} 项{{ skippedNote }}？{{ maps ? '会同时删除本频道在这些地图上的场景，' : '' }}无法撤销。正在被场景使用的会被跳过。</span>
+      <span class="wrap-text">删除 {{ items.length }} 项{{ skippedNote }}？{{ maps ? '将删除共享地图模板和本频道场景。其他频道正在使用或保有进度的地图会跳过。' : '正在被场景或地图模板使用的棋子会跳过。' }}无法撤销。</span>
       <button class="primary" :disabled="!valid">确认删除</button>
       <button type="button" @click="emit('cancel')">取消</button>
     </div>

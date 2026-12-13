@@ -323,6 +323,20 @@ try {
   offThunder()
   offHear()
   const materialUrl = 'https://example.invalid/api/v1/attachment/demo'
+  const importData = {
+    name: 'DD2VTT', url: materialUrl, width: 640, height: 480,
+    grid: { ...(await gm('read')).board.grid, size: 32 }, walls: chain.items,
+  }
+  await assert.rejects(player('map', importData), denied)
+  await assert.rejects(gm('map', { ...importData, walls: [{ kind: 'fog' }] }), e => e.code === 'INVALID_PARAMS')
+  assert(!(await gm('read')).catalog.maps.some(m => m.name === importData.name))
+  const imported = await gm('map', importData)
+  await assert.rejects(player('exportMap', imported), denied)
+  const exported = await gm('exportMap', imported)
+  assert.deepEqual(exported.walls, chain.items)
+  assert.equal(exported.board.grid.size, 32)
+  assert.equal((await gm('read')).board.id, 'Ruin')
+  await gm('deleteMap', imported)
   const material = await player('asset', {
     name: 'test',
     folder: 'A',

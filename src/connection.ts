@@ -1,6 +1,7 @@
 import { ref, shallowRef } from 'vue'
 import { SealChatEmbed, type ChannelEmbedClient } from '@sealchat/channel-app-sdk'
 import { unpackMask, type State, type Mark, type Piece, type Point } from './model'
+import { unpackScene } from './geometry'
 
 // Member avatars can be attachment IDs, not URLs. Keep the gateway's deployment prefix.
 function avatarURL(value?: string) {
@@ -128,14 +129,27 @@ export function connection() {
       const generation = epoch
       try {
         const prev = state.value
-        const result = await call({
+        const request = {
           op: 'read',
+          paged: true,
           preview,
           revision: prev?.revision,
           catalogRevision: prev?.catalogRevision,
           libraryManager: prev?.libraryManager,
           full: prev && prev.gm && !prev.preview,
-        })
+        }
+        let result = await call(request)
+        if (result.page) {
+          let json = result.page
+          while (result.next && generation === epoch) {
+            result = await call({ ...request, offset: result.next, stamp: result.stamp })
+            if (!result.page) throw Error('场景已变更，请刷新')
+            json += result.page
+          }
+          if (generation !== epoch) continue
+          result = JSON.parse(json)
+        }
+        if (result.scene) result.scene = unpackScene(result.scene)
         if (generation !== epoch) continue
         const { delta, unchanged, ...base } = result
         if (prev && delta) {
@@ -193,7 +207,7 @@ export function connection() {
       if (generation !== epoch || offline || closed) return
       if (/unknown method\s+realtime\.send/i.test(error?.message || String(error))) {
         rpcFrames = true
-        if (state.value?.board.id === payload.board && state.value.revision === payload.revision) {
+        if (state.value && state.value.board.id === payload.board && state.value.revision === payload.revision) {
           queued.set(key, payload)
           flushFrames()
         }
