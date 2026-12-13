@@ -1,6 +1,7 @@
 import {
   battle,
   clamp,
+  defaultMoveSpeed,
   drawings,
   effects,
   fogs,
@@ -53,6 +54,7 @@ export function grid(g: Grid): Grid {
   one(g.metric, ['chebyshev', 'alternating', 'manhattan', 'euclidean'])
   return {
     size: num(g.size, 8, 1024),
+    moveSpeed: g.moveSpeed === undefined ? defaultMoveSpeed : num(g.moveSpeed, 1, 20),
     x: num(g.x, -16384, 16384),
     y: num(g.y, -16384, 16384),
     type: g.type,
@@ -401,8 +403,13 @@ export function edit(
   if (op === 'battle') manageBattle(scene, input)
   else if (op === 'grid') scene.grid = grid(input.grid)
   else if (op === 'lighting') {
-    scene.dynamic = !!input.dynamic
-    scene.dark = !!input.dark
+    // Older clients send both lighting fields without a master switch.
+    if ('fogEnabled' in input) {
+      requireThat(typeof input.fogEnabled === 'boolean')
+      scene.fogEnabled = input.fogEnabled
+    } else if ('dynamic' in input && 'dark' in input) scene.fogEnabled = true
+    if ('dynamic' in input) scene.dynamic = !!input.dynamic
+    if ('dark' in input) scene.dark = !!input.dark
   } else if (op === 'weather') scene.weather = weather(input.weather, scene.weather, !!input.reseed)
   else if (op === 'reset') scene.memory = ''
   else if (op === 'timer') scene.timer = input.ms === 0 ? 0 : Date.now() + num(input.ms, 1000, 86400000)

@@ -1,6 +1,7 @@
 import {
   initialCatalog,
   initialScene,
+  packMask,
   privileged,
   type Asset,
   type Board,
@@ -11,7 +12,7 @@ import {
   type Mark,
 } from '../src/model.ts'
 import { allow, asset, clone, copyName, copyOf, edit, fresh, grid, newBoard, requireThat, uid } from './actions.ts'
-import { explore, sight } from './sight.ts'
+import { explore, lightingFrame, sight } from './sight.ts'
 import { notes } from './notes.ts'
 import { assignFolder, destination, editFolder, editTemplate, migrateFolders, publicTemplate } from './templates.ts'
 import type { ChannelAppBackendContext, SealChatBackendApi } from '@sealchat/channel-app-sdk'
@@ -65,10 +66,15 @@ async function store(doc: Doc<Stored>, scene: Scene) {
   }
 }
 
-type Lease = { user: string; until: number; gesture?: string }
+type Lease = { user: string; until: number; gesture?: string; pose?: Point; revision?: number; at?: number }
 type Change = { id: string; before?: Piece | Mark; after?: Piece | Mark }
 type History = { changes: Change[]; key: 'marks' | 'pieces' }
-type Snapshot = { revision: number; scene: Scene; projected: ReturnType<typeof explore> }
+type Snapshot = {
+  revision: number
+  scene: Scene
+  projected: ReturnType<typeof explore>
+  tracking?: { at: number; key: string; lighting: string; edges: string; visible: (p: Point) => boolean }
+}
 type Room = {
   leases: Map<string, Lease>
   history: Map<string, { undo: History[]; redo: History[] }>
@@ -424,7 +430,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   const busy = (id: string) => room.leases.has(id) && room.leases.get(id)?.user !== user
   if (op === 'read') {
     const full = gm && !input.preview
-    const { mask, player } = snapshot.projected
+    const { mask, edges, player } = snapshot.projected
     const base = {
       uid: user,
       gm,
@@ -447,11 +453,12 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
         return {
           ...base,
           mask: mask === prev.projected.mask ? undefined : mask,
+          edges: edges === prev.projected.edges ? undefined : edges,
           delta: diff(full ? prev.scene : prev.projected.player, scene),
         }
       }
     }
-    return { ...base, scene, mask, catalog: {
+    return { ...base, scene, mask, edges, catalog: {
       assets: full && libraryManager ? catalog.assets : catalog.assets.map(publicTemplate),
       tokenFolders: full && libraryManager ? tree : tree.map(publicTemplate),
       maps: full ? catalog.maps : [],
@@ -477,6 +484,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
     }
     if (op === 'release') {
       for (const { id } of input.items) room.leases.delete(id)
+      snapshot.tracking = undefined
       const visible = input.items.some((item: Piece) => view.ids.has(item.id))
       await sealchat.realtime.broadcast('vtt', { board: board.id, revision: doc.revision, user, moving: [] },
         { audience: visible ? 'channel' : 'managers' })
@@ -513,7 +521,7 @@ sealchat.rpc.handle('vtt', rpc)
 sealchat.rpc.handle('notes', notes)
 
 // Frames never load a scene. A cold worker must be primed by a reliable read.
-sealchat.realtime.handle('vtt', async (ctx, input) => {
+async function handleFrame(ctx: ChannelAppBackendContext, input: any) {
   const actor = ctx.executionUser
   if (!ctx.channelId || !actor || !input) return
   const gm = actor.canManageWorld || actor.canManageChannel
@@ -522,7 +530,8 @@ sealchat.realtime.handle('vtt', async (ctx, input) => {
   if (!board || input.board !== board.id) return
   const room = rooms.get(`scene:${ctx.channelId}:${board.id}`)
   if (!room?.current || room.current.revision !== input.revision) return
-  const { scene, projected: { view }, revision } = room.current
+  const snapshot = room.current
+  const { scene, projected: { view }, revision } = snapshot
   const user = actor.id, now = Date.now()
   room.last = now
   const valid = (p: Point) => Number.isFinite(p?.x) && Number.isFinite(p?.y) &&
@@ -544,7 +553,30 @@ sealchat.realtime.handle('vtt', async (ctx, input) => {
       const lease = room.leases.get(item.id)!
       lease.until = now + 5000
     }
-    const visible = moving.filter(m => view.ids.has(m.id) && view.visible(m.point))
+    const tracking = scene.dynamic && scene.fogEnabled !== false
+    let source = false
+    if (tracking) for (const { id, point } of moving) {
+      const p = scene.pieces.find(t => t.id === id)!
+      if (!view.ids.has(id) || !((p.shareVision && p.sight) || (scene.dark && p.lit && (p.light || p.dim)))) continue
+      if (!gm && !p.shareVision && !view.visible(point)) continue
+      Object.assign(room.leases.get(id)!, { pose: point, revision, at: now })
+      source = true
+    }
+    if (source && now - (snapshot.tracking?.at || 0) >= 80) {
+      const poses = new Map<string, Point>()
+      for (const [id, lease] of room.leases)
+        if (lease.pose && lease.revision === revision && now - lease.at! < 1200) poses.set(id, lease.pose)
+      const key = JSON.stringify(Array.from(poses))
+      if (snapshot.tracking?.key !== key) {
+        const frame = lightingFrame(scene, board, { mask: snapshot.projected.mask, poses })
+        snapshot.tracking = { at: now, key, lighting: packMask(frame.mask), edges: frame.edges, visible: frame.view.visible }
+      }
+      snapshot.tracking.at = now
+      const { lighting, edges } = snapshot.tracking
+      await sealchat.realtime.broadcast('vtt', { ...base, lighting, edges })
+    }
+    const canSee = snapshot.tracking && now - snapshot.tracking.at < 1200 ? snapshot.tracking.visible : view.visible
+    const visible = moving.filter(m => view.ids.has(m.id) && canSee(m.point))
     if (visible.length) await sealchat.realtime.broadcast('vtt', { ...base, moving: visible })
     if (visible.length !== moving.length)
       await sealchat.realtime.broadcast('vtt', { ...base, moving }, { audience: 'managers' })
@@ -564,4 +596,7 @@ sealchat.realtime.handle('vtt', async (ctx, input) => {
     seed: kind === 'thunder' ? input.seed : undefined }
   const visible = kind === 'focus' || kind === 'thunder' || (view.visible(signal) && (!points || points.every(view.visible)))
   await sealchat.realtime.broadcast('vtt', { ...base, signal }, { audience: visible ? 'channel' : 'managers' })
-})
+}
+sealchat.realtime.handle('vtt', handleFrame)
+// Older embed bridges can invoke RPC but do not route realtime.send.
+sealchat.rpc.handle('vtt.frame', handleFrame)
