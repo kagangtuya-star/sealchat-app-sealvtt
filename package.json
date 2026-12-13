@@ -4,11 +4,12 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "npx @sealchat/cli app dev .",
-    "validate": "npx @sealchat/cli app validate .",
-    "test": "npx @sealchat/cli app test .",
-    "build": "npx @sealchat/cli app build .",
-    "pack": "npx @sealchat/cli app pack .",
-    "deploy": "npx @sealchat/cli app deploy ."
+    "sealchat": "node sealchat.mjs",
+    "dev": "node sealchat.mjs app dev .",
+    "validate": "node sealchat.mjs app validate .",
+    "test": "node sealchat.mjs app test .",
+    "build": "node sealchat.mjs app build .",
+    "pack": "node sealchat.mjs app pack .",
+    "deploy": "node sealchat.mjs app deploy ."
   }
 }
