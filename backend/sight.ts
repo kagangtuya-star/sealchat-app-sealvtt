@@ -26,13 +26,15 @@ export function sight(scene: Scene, board: Board) {
     ])
   const walls = dynamic ? breakIntersections(segments) : []
   function field(p: Point, r: number, orientation = 0, angle = 360) {
-    const poly = walls.length
-      ? computeViewport([p.x, p.y], walls, [0, 0], [board.width, board.height]).map(([x, y]) => ({ x, y }))
-      : []
+    let poly:Point[] | undefined
     return (q: Point) => {
       const d = distance(p, q)
       if (!d) return true
-      if (d > r || (walls.length && !contains(q, poly))) return false
+      if (d > r) return false
+      if (walls.length) {
+        poly ??= computeViewport([p.x, p.y], walls, [0, 0], [board.width, board.height]).map(([x, y]) => ({ x, y }))
+        if (!contains(q, poly)) return false
+      }
       if (angle >= 360) return true
       const direction = (Math.atan2(q.y - p.y, q.x - p.x) * 180) / Math.PI + 90
       return Math.abs(((direction - orientation + 900) % 360) - 180) <= angle / 2
@@ -48,12 +50,14 @@ export function sight(scene: Scene, board: Board) {
           ...exposed.filter((p) => p.lit && p.light).map((p) => field(p, p.light * scene.grid.size)),
           ...scene.marks
             .filter((m) => m.kind === 'light' && !m.open)
-            .map(({ points: [a, b] }) => field(a, distance(a, b))),
+            .map(({ points: [a, b],beam }) => field(a, distance(a, b)*(beam?.bright??1),beam?.direction,beam?.angle)),
         ]
       : []
   const dim =
     dynamic && scene.dark
-      ? exposed.filter((p) => p.lit && p.dim > p.light).map((p) => field(p, p.dim * scene.grid.size))
+      ? [...exposed.filter((p) => p.lit && p.dim > p.light).map((p) => field(p, p.dim * scene.grid.size)),
+        ...scene.marks.filter(m=>m.kind==='light' && !m.open && m.beam && m.beam.bright<1)
+          .map(({points:[a,b],beam})=>field(a,distance(a,b),beam?.direction,beam?.angle))]
       : []
   function visibility(p: Point) {
     for (let i = fog.length - 1; i >= 0; i--) {
@@ -164,8 +168,8 @@ export function explore(scene: Scene, board: Board, update: boolean) {
     ...scene,
     // Project only the visible glow, never the editable light or its handles.
     glows: scene.marks.filter(m => m.kind === 'light' && !m.open && view.visible(m.points[0]))
-      .map(({ points: [a, b], color, opacity }) => ({
-        x: a.x, y: a.y, radius: distance(a, b), color, opacity: opacity ?? 1,
+      .map(({ points: [a, b], color, opacity, beam }) => ({
+        x: a.x, y: a.y, radius: distance(a, b), color, opacity: opacity ?? 1, ...(beam ? { beam } : {}),
       })),
     memory: '',
     pieces: view.pieces,

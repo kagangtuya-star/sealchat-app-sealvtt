@@ -182,7 +182,8 @@ function drawMark(c: Ctx, m: Mark, z: number, hit?: Point) {
   if (m.dash !== 'solid') c.setLineDash(m.dash === 'dashed' ? [14, 10] : [1, 8])
   c.beginPath()
   if (kind === 'light') {
-    if (!m.open && r) drawGlow(c, a, r, m.color)
+    if (!m.open && r) drawGlow(c, a, r, m.color, m.beam)
+    c.beginPath()
     c.arc(a.x, a.y, 8 / z, 0, Math.PI * 2)
     c.lineWidth = 2 / z
   } else if (walls.includes(kind)) {
@@ -381,6 +382,8 @@ function drawPiece(
     c.fillStyle = g
     c.fillRect(-l - r, -l - r, 2 * (l + r), 2 * (l + r))
   }
+  c.save()
+  if (t.aspect) c.scale(Math.min(1,t.aspect), Math.min(1,1/t.aspect))
   c.beginPath()
   c.arc(0, 0, r, 0, Math.PI * 2)
   c.fillStyle = '#25302f'
@@ -421,6 +424,7 @@ function drawPiece(
     c.stroke()
     c.setLineDash([])
   }
+  c.restore()
   c.scale(1 / z, 1 / z)
   const statuses = t.effects || []
   statuses.forEach((key, i) => {
@@ -522,12 +526,22 @@ function weatherTint(weather: Weather | undefined, invalidate: () => void) {
   if (k < 1) invalidate()
   return tint
 }
-function drawGlow(c: Ctx, a: Point, r: number, color: string) {
+function drawGlow(c: Ctx, a: Point, r: number, color: string, beam?:Mark['beam']) {
+  c.save()
+  if (beam && beam.angle<360) {
+    const start=(beam.direction-90-beam.angle/2)*Math.PI/180
+    c.beginPath()
+    c.moveTo(a.x,a.y)
+    c.arc(a.x,a.y,r,start,start+beam.angle*Math.PI/180)
+    c.clip()
+  }
   const glow = c.createRadialGradient(a.x, a.y, 0, a.x, a.y, r)
   glow.addColorStop(0, color + '9a')
+  if (beam && beam.bright<1) glow.addColorStop(beam.bright,color+'54')
   glow.addColorStop(1, color + '00')
   c.fillStyle = glow
   c.fillRect(a.x - r, a.y - r, r * 2, r * 2)
+  c.restore()
 }
 
 let cachedFog: ReturnType<typeof buildFog> | undefined
@@ -616,7 +630,7 @@ export function render(
     c.save()
     for (const light of scene.glows) {
       c.globalAlpha = light.opacity
-      drawGlow(c, light, light.radius, light.color)
+      drawGlow(c, light, light.radius, light.color, light.beam)
     }
     c.restore()
   }

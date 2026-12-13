@@ -100,6 +100,10 @@ onMounted(() => dialog.value?.showModal())
           <button type="button" title="关闭" :disabled="saving" @click="emit('close')"><Icon name="x" /></button>
         </header>
         <section>
+          <details v-if="single && assets?.[0].portrait" class="portrait">
+            <summary>角色立绘 · {{ assets[0].category || assets[0].name }}</summary>
+            <img loading="lazy" :src="assets[0].portrait" :alt="assets[0].name" />
+          </details>
           <label v-if="single">名称<input v-model="name" required maxlength="64" /></label>
           <label v-if="saveAs">文件夹<select v-model="destination">
             <option value="">我的上传</option>
@@ -163,6 +167,8 @@ dialog { margin: auto 12px auto auto; width: min(370px, calc(100% - 24px)); max-
 dialog::backdrop { background: #080c0c66; }
 form { display: flex; flex-direction: column; max-height: calc(100dvh - 48px); }
 section { overflow: auto; padding: 10px 14px; }
+.portrait summary { cursor: pointer; color: var(--mint); padding: 5px 0; }
+.portrait img { width: 100%; max-height: 38vh; object-fit: contain; }
 header, footer, .danger { padding: 8px 12px; }
 header { border-bottom: 1px solid var(--line); }
 footer { border-top: 1px solid var(--line); }

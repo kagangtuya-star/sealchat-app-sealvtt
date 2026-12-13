@@ -105,11 +105,12 @@ export function asset(input: any, owner: string): Asset {
   const name = text(input.name)
   const url = text(input.url, 1024)
   requireThat(name && /^https?:\/\/[^/?#@\s]+\/(?:[^?#\s]+\/)?api\/v1\/attachment\/[A-Za-z0-9_-]+$/.test(url))
-  return { name, url, owner, id: uid(), folder: text(input.folder || '未分类', 32) }
+  return { name, url, owner, id: uid(), folder: text(input.folder || '未分类') }
 }
 // A copy keeps the picture: an upload by URL, a built-in by `source`, as its new id finds no file.
 export function copyOf<T extends Asset>(base: T, owner: string, name: string, folder: string): T {
   const copy: T = { ...clone(base), id: uid(), owner, name, folder }
+  delete copy.importKey
   const source = base.url ? '' : base.source || base.id
   if (source) copy.source = source
   else delete copy.source
@@ -123,7 +124,7 @@ export function copyName(list: Asset[], name: string) {
 }
 export function newBoard(input: any, owner: string, base?: Board): Board {
   const item = base
-    ? copyOf(base, owner, text(input.name), text(input.folder || '我的地图', 32))
+    ? copyOf(base, owner, text(input.name), text(input.folder || '我的地图'))
     : asset(input, owner)
   requireThat(item.name)
   return {
@@ -196,12 +197,17 @@ function mark(input: Mark, board: Board, gm: boolean, previous?: Mark): Mark {
   const kind = one(input.kind, [...drawings, ...walls, ...fogs, 'light'])
   if (!drawings.includes(kind)) allow(gm)
   requireThat(Array.isArray(input.points) && input.points.length >= 2 && input.points.length <= 512)
-  const points = input.points.map((p) => point(p, board))
+  const points = input.points.map((p,i) => {
+    const old = previous?.points[i]
+    if (old && old.x===p?.x && old.y===p?.y) return {...old}
+    return point(p,board)
+  })
   const label = kind === 'text' || kind === 'note'
   if (label) requireThat(typeof input.text === 'string' && input.text.length <= 512 && input.text.trim())
   const template = ['cone', 'beam', 'ring'].includes(kind) || (input.template && ['circle', 'rect'].includes(kind))
   return {
     id: previous?.id || uid(),
+    ...(kind === 'light' && previous?.beam ? { beam: previous.beam } : {}),
     kind,
     points,
     width: num(input.width, 1, 512),

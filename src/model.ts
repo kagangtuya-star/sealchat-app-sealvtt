@@ -16,11 +16,13 @@ export type Grid = {
 export type Asset = {
   id: string; name: string; url: string; owner: string; folder: string; source?: string
   folderId?: string; preset?: TokenPreset
+  importKey?: string; portrait?: string; category?: string
 }
 export type TokenFolder = { id: string; parentId: string; name: string; owner: string; preset?: TokenPreset }
 export const builtinOf = (a: Asset) => a.url ? '' : a.source || a.id
 export type Board = Asset & { width: number; height: number; grid: Grid }
 export type Catalog = {
+  mapFolders?: TokenFolder[]
   maps: Board[]; assets: Asset[]; folders?: { maps: string[]; assets: string[] }; tokenFolders?: TokenFolder[]
 }
 export const effects = {
@@ -42,6 +44,7 @@ export const ringStyles = { none: '无环', solid: '实线', double: '双环', d
 export type RingStyle = keyof typeof ringStyles
 export type Bar = { name: string; value: number; max: number; color: string; private?: boolean }
 export type Piece = Point & {
+  aspect?: number
   id: string
   asset: string
   name: string
@@ -68,6 +71,7 @@ export type Piece = Point & {
   lit: boolean
 }
 export type Mark = {
+  beam?: { bright: number; angle: number; direction: number }
   id: string
   kind: string
   points: Point[]
@@ -237,7 +241,7 @@ export const weatherPresets: WeatherPreset[] = [
 ]
 export const weatherPresetGroups = Array.from(new Set(weatherPresets.map((p) => p.group)))
 export type Scene = {
-  glows?: (Point & { radius: number; color: string; opacity: number })[]
+  glows?: (Point & { radius: number; color: string; opacity: number; beam?: Mark['beam'] })[]
   grid: Grid
   pieces: Piece[]
   marks: Mark[]

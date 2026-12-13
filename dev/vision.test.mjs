@@ -33,6 +33,20 @@ test('preview projects visible glows without hidden light handles or markers', (
   assert.equal(player.marks.length, 0)
 })
 
+test('imported light distinguishes bright and dim ranges inside the cone', () => {
+  const scene = initialScene(board)
+  scene.fogEnabled = scene.dark = true
+  const { x, y } = scene.pieces[0]
+  scene.marks.push({
+    kind: 'light', points: [{ x, y }, { x: x + 120, y }], color: '#ffeebb',
+    beam: { direction: 90, angle: 60, bright: 0.5 },
+  })
+  const { view } = explore(scene, board, false)
+  assert.equal(view.visibility({ x: x + 30, y }), 2)
+  assert.equal(view.visibility({ x: x + 90, y }), 3)
+  assert.equal(view.visibility({ x: x - 30, y }), 1)
+})
+
 test('transient vision matches the destination without persisting intermediate exploration', () => {
   const scene = initialScene(board)
   scene.fogEnabled = scene.dark = true

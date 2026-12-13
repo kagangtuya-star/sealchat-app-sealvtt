@@ -328,7 +328,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     for (const t of [...state.value!.scene.pieces].reverse().sort((a, b) => b.layer - a.layer)) {
       const dx = (p.x - t.x) * cam.z, dy = (p.y - t.y) * cam.z
       const { radius, barTop, barWidth, row, markY, labelY } = pieceLayout(t, grid.value, cam.z, state.value!.scene.battle.current === t.id)
-      if (Math.hypot(dx, dy) <= radius + 2) return { t }
+      const aspect = t.aspect || 1
+      if (Math.hypot(dx / Math.min(1,aspect), dy * Math.max(1,aspect)) <= radius + 2) return { t }
       const bar = Math.floor((dy - barTop) / row)
       if (Math.abs(dx) <= barWidth / 2 && bar >= 0 && bar < t.bars.length) return { t, bar }
       if (Math.abs(dx) <= Math.max(32, radius)) {
