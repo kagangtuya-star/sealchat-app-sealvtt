@@ -4,6 +4,7 @@ const files = import.meta.glob('./legacy/*/*.{jpg,png}', { eager: true, import: 
   string,
   string
 >
+const bundled = new Set(Object.values(files))
 export function url(a?: Asset) {
   if (!a) return ''
   const id = builtinOf(a)
@@ -25,12 +26,17 @@ function paintPreview() {
   c.width = 320
   c.height = 205
   c.getContext('2d')!.drawImage(board, 0, 0, c.width, c.height)
-  ruinPreview.value = c.toDataURL('image/webp', 0.82)
+  try {
+    ruinPreview.value = c.toDataURL('image/webp', 0.82)
+  } catch {
+    // A sandbox that disallows canvas readback must not break the entire library.
+    ruinPreview.value = files['./legacy/maps/Stone.jpg']
+  }
 }
 export function thumb(a?: Asset) {
   if (!a || builtinOf(a) !== 'Ruin') return url(a)
   if (!ruinPreview.value) paintPreview()
-  return ruinPreview.value
+  return ruinPreview.value || url(a)
 }
 const cache = new Map<string, HTMLImageElement>()
 // Every caller waiting on a load is told, so the board and a thumbnail can share one image.
@@ -39,7 +45,8 @@ export function image(src: string, invalidate: () => void) {
   if (!src) return
   if (!cache.has(src)) {
     const img = new Image()
-    if (import.meta.env.DEV && src.startsWith('/')) img.crossOrigin = 'anonymous'
+    // Package textures are cross-origin inside the opaque app iframe, even on the same host.
+    if (bundled.has(src) || (import.meta.env.DEV && src.startsWith('/'))) img.crossOrigin = 'anonymous'
     const done = () => {
       if (cache.get(src) !== img) return
       const listeners = waiting.get(src)
