@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { prepareImage } from '../src/imageCompression.ts'
+import { createThumbnail, prepareImage } from '../src/imageCompression.ts'
 
 function image(type, header, size = 102400) {
   return new File([Uint8Array.from(header), new Uint8Array(size - header.length)], 'a.b.jpg', { type })
@@ -11,7 +11,7 @@ function browser(t, width = 4096, height = 1024) {
   let closed = 0
   const bitmap = { width, height, close() { closed++ } }
   const canvas = {
-    getContext: () => ({ drawImage() {} }),
+    getContext: () => ({ drawImage(_, x, y, w, h) { canvas.drawn = [x, y, w, h] } }),
     toBlob(done, type, quality) {
       canvas.quality = quality
       done(new Blob(['encoded'], { type }))
@@ -67,4 +67,18 @@ test('large images skip encoding without bypassing map validation', async t => {
   browser(t, 18000, 3000)
   assert.equal((await prepareImage(jpeg, false, true, () => {})).file, jpeg)
   await assert.rejects(prepareImage(jpeg, true, true, () => {}), /地图边长/)
+})
+
+test('createThumbnail scales longest edge to 320px WebP and handles failures gracefully', async t => {
+  const canvas = browser(t, 3200, 1600)
+  const thumb = await createThumbnail(jpeg)
+  assert.ok(thumb)
+  assert.equal(thumb.name, 'a.b.thumb.webp')
+  assert.equal(thumb.type, 'image/webp')
+  assert.deepEqual(canvas.drawn, [0, 0, 320, 160])
+  assert.deepEqual([canvas.width, canvas.height], [0, 0])
+  assert.equal(canvas.quality, 0.78)
+
+  canvas.toBlob = done => done(new Blob([jpeg, jpeg], { type: 'image/webp' }))
+  assert.equal(await createThumbnail(jpeg), undefined)
 })

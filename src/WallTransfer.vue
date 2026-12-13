@@ -110,7 +110,7 @@ async function save() {
         <div v-if="parsed.error" role="alert">{{ parsed.error }}</div>
         <label v-if="data?.hasObjects"><input v-model="objects" type="checkbox" :disabled="busy" />包含物件遮挡</label>
         <svg :viewBox="`0 0 ${board.width} ${board.height}`" role="img" aria-label="墙体导入预览">
-          <image :href="thumb(board)" width="100%" height="100%" preserveAspectRatio="none" opacity=".7" />
+          <image :href="board.url || thumb(board)" width="100%" height="100%" preserveAspectRatio="none" opacity=".7" />
           <g v-for="(group, i) in [replace ? [] : current, items]" :key="i" :opacity="i ? 1 : .55">
             <line v-for="(m, j) in group" :key="j" :x1="m.points[0].x" :y1="m.points[0].y"
               :x2="m.points[1].x" :y2="m.points[1].y" vector-effect="non-scaling-stroke" stroke-width="2.5"

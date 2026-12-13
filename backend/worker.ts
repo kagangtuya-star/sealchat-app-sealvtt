@@ -12,7 +12,7 @@ import {
   type Piece,
   type Mark,
 } from '../src/model.ts'
-import { allow, asset, clone, copyName, copyOf, edit, fresh, grid, newBoard, requireThat, uid } from './actions.ts'
+import { allow, asset, attachmentUrl, clone, copyName, copyOf, edit, fresh, grid, newBoard, requireThat, uid } from './actions.ts'
 import { explore, lightingFrame, sight } from './sight.ts'
 import { notes } from './notes.ts'
 import { assignFolder, destination, editFolder, editTemplate, mapLibrary, migrateFolders, publicTemplate } from './templates.ts'
@@ -421,6 +421,18 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   }
   if (op === 'library')
     return manage(catalogDoc, input, { user, channel, libraryManager })
+  if (op === 'mapThumb') {
+    allow(libraryManager)
+    const target = catalog.maps.find((m) => m.id === input.id)
+    requireThat(target && target.url)
+    const thumbUrl = attachmentUrl(input.thumbUrl)
+    if (target.thumbUrl !== thumbUrl) {
+      target.thumbUrl = thumbUrl
+      await saveCatalog(catalogDoc)
+      await sealchat.events.publish('vtt.changed', {})
+    }
+    return { id: target.id, thumbUrl: target.thumbUrl }
+  }
   if (
     op === 'asset' ||
     op === 'map' ||

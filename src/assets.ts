@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import { builtinOf, type Asset } from './model'
+import { builtinOf, type Asset, type Board } from './model'
 const files = import.meta.glob('./legacy/*/*.{jpg,png}', { eager: true, import: 'default' }) as Record<
   string,
   string
@@ -34,9 +34,17 @@ function paintPreview() {
   }
 }
 export function thumb(a?: Asset) {
-  if (!a || builtinOf(a) !== 'Ruin') return url(a)
-  if (!ruinPreview.value) paintPreview()
-  return ruinPreview.value || url(a)
+  if (!a) return ''
+  if (builtinOf(a) === 'Ruin') {
+    if (!ruinPreview.value) paintPreview()
+    return ruinPreview.value || url(a)
+  }
+  if (!('grid' in a)) return url(a)
+  const thumbUrl = (a as Board).thumbUrl
+  if (thumbUrl) return thumbUrl
+  const raw = url(a)
+  const m = raw.match(/^(https?:\/\/[^/?#@\s]+\/(?:[^?#\s]+\/)?api\/v1\/attachment\/[A-Za-z0-9_-]+)(?:\?.*)?$/)
+  return m ? `${m[1]}/thumb?size=320` : raw
 }
 const cache = new Map<string, HTMLImageElement>()
 // Every caller waiting on a load is told, so the board and a thumbnail can share one image.

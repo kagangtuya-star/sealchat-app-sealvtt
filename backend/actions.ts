@@ -102,10 +102,16 @@ function weather(w: any, previous: Weather | undefined, reseed: boolean): Weathe
         : 1 + Math.floor(Math.random() * 0x7ffffffe),
   }
 }
+const attachmentUrlPattern = /^https?:\/\/[^/?#@\s]+\/(?:[^?#\s]+\/)?api\/v1\/attachment\/[A-Za-z0-9_-]+$/
+export function attachmentUrl(value: unknown) {
+  const url = text(value, 1024)
+  requireThat(attachmentUrlPattern.test(url))
+  return url
+}
 export function asset(input: any, owner: string): Asset {
   const name = text(input.name)
-  const url = text(input.url, 1024)
-  requireThat(name && /^https?:\/\/[^/?#@\s]+\/(?:[^?#\s]+\/)?api\/v1\/attachment\/[A-Za-z0-9_-]+$/.test(url))
+  const url = attachmentUrl(input.url)
+  requireThat(name)
   return { name, url, owner, id: uid(), folder: text(input.folder || '未分类') }
 }
 // A copy keeps the picture: an upload by URL, a built-in by `source`, as its new id finds no file.
@@ -128,8 +134,10 @@ export function newBoard(input: any, owner: string, base?: Board): Board {
     ? copyOf(base, owner, text(input.name), text(input.folder || '我的地图'))
     : asset(input, owner)
   requireThat(item.name)
+  const thumbUrl = !base && input.thumbUrl !== undefined && input.thumbUrl !== '' ? attachmentUrl(input.thumbUrl) : undefined
   return {
     ...item,
+    ...(thumbUrl ? { thumbUrl } : {}),
     width: base?.width ?? num(input.width, 64, 16384),
     height: base?.height ?? num(input.height, 64, 16384),
     grid: grid(input.grid ?? base?.grid),

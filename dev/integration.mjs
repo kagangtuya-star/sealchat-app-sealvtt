@@ -363,16 +363,23 @@ try {
   offThunder()
   offHear()
   const materialUrl = 'https://example.invalid/api/v1/attachment/demo'
+  const thumbUrl = 'https://example.invalid/api/v1/attachment/demothumb'
   const importData = {
-    name: 'DD2VTT', url: materialUrl, width: 640, height: 480,
+    name: 'DD2VTT', url: materialUrl, thumbUrl, width: 640, height: 480,
     grid: { ...(await gm('read')).board.grid, size: 32 }, walls: chain.items,
   }
   await assert.rejects(player('map', importData), denied)
+  await assert.rejects(gm('map', { ...importData, thumbUrl: 'https://evil.example/a.png' }), e => e.code === 'INVALID_PARAMS')
   await assert.rejects(gm('map', { ...importData, walls: [{ kind: 'fog' }] }), e => e.code === 'INVALID_PARAMS')
   assert(!(await gm('read')).catalog.maps.some(m => m.name === importData.name))
   const imported = await gm('map', importData)
   await assert.rejects(player('exportMap', imported), denied)
   const exported = await gm('exportMap', imported)
+  assert.equal(exported.board.thumbUrl, thumbUrl)
+  const updatedThumb = 'https://example.invalid/api/v1/attachment/demothumb2'
+  await assert.rejects(player('mapThumb', { id: imported.id, thumbUrl: updatedThumb }), denied)
+  await gm('mapThumb', { id: imported.id, thumbUrl: updatedThumb })
+  assert.equal((await gm('read')).catalog.maps.find(m => m.id === imported.id).thumbUrl, updatedThumb)
   assert.deepEqual(exported.walls, chain.items)
   assert.equal(exported.board.grid.size, 32)
   assert.equal((await gm('read')).board.id, 'Ruin')

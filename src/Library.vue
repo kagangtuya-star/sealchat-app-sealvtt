@@ -4,9 +4,9 @@ const autoCompress = sessionRef(true)
 </script>
 
 <script setup lang="ts">
-import { prepareImage } from './imageCompression'
+import { createThumbnail, prepareImage } from './imageCompression'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { libraryDrag, thumb } from './assets'
+import { libraryDrag, thumb, url } from './assets'
 import { downloadMap, readMapFile } from './mapTransfer'
 import { mapGeometry } from './wallData'
 import { ancestors, defaultGrid, type Asset, type TokenFolder } from './model'
@@ -100,6 +100,21 @@ const filtered = computed(() =>
       (!query.value || a.name.toLowerCase().includes(query.value.toLowerCase())),
   ),
 )
+const mapPreviewLimit = 5
+const expandAllMaps = ref(false)
+const showThumb = (index: number) => !maps.value || expandAllMaps.value || index < mapPreviewLimit
+const thumbFailed = ref(new Set<string>())
+function thumbSrc(a: Asset) {
+  const src = thumb(a)
+  return thumbFailed.value.has(`${a.id}:${src}`) ? url(a) : src
+}
+function onThumbError(a: Asset) {
+  const src = thumb(a)
+  const key = `${a.id}:${src}`
+  if (src !== url(a) && !thumbFailed.value.has(key)) {
+    thumbFailed.value = new Set([...thumbFailed.value, key])
+  }
+}
 const {
   ids: picked,
   mode: selectMode,
@@ -135,6 +150,7 @@ watch(
   () => props.tab,
   () => {
     folder.value = query.value = report.value = renaming.value = form.value = folderEdit.value = ''
+    expandAllMaps.value = false
     dragging.value = false
     moving.value = false
     template.value = undefined
@@ -146,9 +162,13 @@ watch(folders, (list) => {
   if (folder.value && !list.includes(folder.value)) folder.value = ''
 })
 watch(folder, () => {
+  expandAllMaps.value = false
   moving.value = false
   folderEdit.value = ''
   for (const f of path.value.slice(0, -1)) collapsed.value.delete(f.id)
+})
+watch(query, () => {
+  expandAllMaps.value = false
 })
 let noticeTimer = 0
 function notify(text: string, kind: 'error' | 'warn' | 'ok') {
@@ -510,9 +530,21 @@ async function add(files?: FileList | null) {
         const geometry = dd ? mapGeometry(dd.data, { width, height }) : { grid: defaultGrid }
         progress.value = `上传 ${count}`
         const result = await upload(ready)
+        let thumbUrl: string | undefined
+        if (map) {
+          const thumbFile = await createThumbnail(ready)
+          if (thumbFile) {
+            try {
+              thumbUrl = (await upload(thumbFile)).url
+            } catch {
+              // Thumbnail upload is best-effort; fallback uses server /thumb or original URL.
+            }
+          }
+        }
         if (!writable.value || state.value?.uid !== owner) return
         const item = await props.api.call({
           op: map ? 'map' : 'asset', url: result.url,
+          ...(thumbUrl ? { thumbUrl } : {}),
           name: (file.name.replace(/\.[^.]+$/, '').trim() || file.name).slice(0, 64),
           folder: destination, folderId, width, height, ...geometry,
         })
@@ -662,43 +694,54 @@ async function deleteFolder() {
         </div>
       </nav>
       <div ref="gallery" class="gallery" :class="{ selecting }" @pointerdown="marqueeStart">
-        <article v-for="a in filtered" :key="a.id" :data-id="a.id" :class="{ picked: has(a.id) }">
-          <button v-if="state.canEdit" type="button" class="check" :aria-pressed="has(a.id)"
-            :title="has(a.id) ? '取消选择' : '选择'" @click="toggle(a.id)">
-            <Icon :name="has(a.id) ? 'square-check' : 'square'" :size="16" />
-          </button>
-          <button
-            class="tile"
-            :class="{ current: maps && state.board.id === a.id }"
-            :draggable="draggable(a)"
-            @dragstart="drag(a, $event)"
-            @click="click(a, $event)"
-            @contextmenu.prevent="context(a, $event)"
-            @pointerdown="pressStart(a, $event)"
-            @pointerup="pressEnd"
-            @pointercancel="pressEnd"
-            @pointerleave="pressEnd"
-          >
-            <img :src="thumb(a)" :class="{ land: maps }" :alt="a.name" draggable="false" loading="lazy" decoding="async" />
-            <span v-if="renaming !== a.id">{{ a.name }}</span>
-          </button>
-          <form v-if="renaming === a.id" class="rename" @submit.prevent="saveRename(a)"
-            @keydown.esc.stop.prevent="renaming = ''">
-            <input v-model="renameValue" maxlength="64" required aria-label="名称" @blur="saveRename(a)" />
-          </form>
-          <div class="row mini">
-            <button
-              v-if="!maps"
-              title="收藏"
-              :class="{ gold: state.favorites.includes(a.id) }"
-              @click="update({ op: 'favorite', id: a.id })"
-            >
-              <Icon name="star" :size="14" />
+        <template v-for="(a, index) in filtered" :key="a.id">
+          <div v-if="maps && index === mapPreviewLimit" class="gallery-divider" @pointerdown.stop>
+            <span v-if="expandAllMaps">已展开全部 {{ filtered.length }} 张地图</span>
+            <span v-else>其余 {{ filtered.length - mapPreviewLimit }} 张地图仅显示名称</span>
+            <button type="button" @click="expandAllMaps = !expandAllMaps">
+              {{ expandAllMaps ? `仅加载前 ${mapPreviewLimit} 张` : '加载全部缩略图' }}
             </button>
-            <button v-if="writable" title="复制" @click="copy([a])"><Icon name="copy" :size="14" /></button>
-            <button v-if="state.canEdit" title="更多操作" @click="more(a, $event)"><Icon name="ellipsis-vertical" :size="14" /></button>
           </div>
-        </article>
+          <article :data-id="a.id" :class="{ picked: has(a.id), 'name-only': !showThumb(index) }">
+            <button v-if="state.canEdit" type="button" class="check" :aria-pressed="has(a.id)"
+              :title="has(a.id) ? '取消选择' : '选择'" @click="toggle(a.id)">
+              <Icon :name="has(a.id) ? 'square-check' : 'square'" :size="16" />
+            </button>
+            <button
+              class="tile"
+              :class="{ current: maps && state.board.id === a.id }"
+              :draggable="draggable(a)"
+              @dragstart="drag(a, $event)"
+              @click="click(a, $event)"
+              @contextmenu.prevent="context(a, $event)"
+              @pointerdown="pressStart(a, $event)"
+              @pointerup="pressEnd"
+              @pointercancel="pressEnd"
+              @pointerleave="pressEnd"
+            >
+              <img v-if="showThumb(index)" :src="thumbSrc(a)" :class="{ land: maps }" :alt="a.name"
+                draggable="false" loading="lazy" decoding="async" @error="onThumbError(a)" />
+              <Icon v-else name="map" :size="15" />
+              <span v-if="renaming !== a.id">{{ a.name }}</span>
+            </button>
+            <form v-if="renaming === a.id" class="rename" @submit.prevent="saveRename(a)"
+              @keydown.esc.stop.prevent="renaming = ''">
+              <input v-model="renameValue" maxlength="64" required aria-label="名称" @blur="saveRename(a)" />
+            </form>
+            <div class="row mini">
+              <button
+                v-if="!maps"
+                title="收藏"
+                :class="{ gold: state.favorites.includes(a.id) }"
+                @click="update({ op: 'favorite', id: a.id })"
+              >
+                <Icon name="star" :size="14" />
+              </button>
+              <button v-if="writable" title="复制" @click="copy([a])"><Icon name="copy" :size="14" /></button>
+              <button v-if="state.canEdit" title="更多操作" @click="more(a, $event)"><Icon name="ellipsis-vertical" :size="14" /></button>
+            </div>
+          </article>
+        </template>
         <div v-if="marquee" class="marquee" :style="{
           left: marquee.left + 'px', top: marquee.top + 'px', width: marquee.width + 'px', height: marquee.height + 'px',
         }" />
@@ -833,6 +876,56 @@ async function deleteFolder() {
 .gallery article.picked {
   background: #79dfbf1c;
   box-shadow: inset 0 0 0 1px #79dfbf8c;
+}
+.gallery-divider {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 4px 6px;
+  border-top: 1px solid var(--line);
+  color: #a5b8b4;
+  font-size: 12px;
+}
+.gallery-divider button {
+  padding: 2px 8px;
+  min-height: 24px;
+  font-size: 12px;
+  color: var(--mint);
+}
+.gallery article.name-only {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 4px;
+}
+.gallery article.name-only .check {
+  position: static;
+  flex: none;
+  background: transparent;
+}
+.gallery article.name-only .tile {
+  flex: 1;
+  min-width: 0;
+  flex-direction: row;
+  justify-content: flex-start;
+  padding: 4px 6px;
+  min-height: 28px;
+  text-align: left;
+}
+.gallery article.name-only .rename {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+}
+.gallery article.name-only .rename input {
+  text-align: left;
+}
+.gallery article.name-only .mini {
+  flex: none;
 }
 .check {
   position: absolute;

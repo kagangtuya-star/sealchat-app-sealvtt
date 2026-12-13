@@ -44,3 +44,31 @@ export async function prepareImage(file: File, map: boolean, compress: boolean, 
     if (canvas) canvas.width = canvas.height = 0
   }
 }
+
+export async function createThumbnail(file: File, maxSize = 320): Promise<File | undefined> {
+  if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') return undefined
+  let bitmap: ImageBitmap | undefined
+  let canvas: HTMLCanvasElement | undefined
+  try {
+    bitmap = await createImageBitmap(file)
+    const longest = Math.max(bitmap.width, bitmap.height)
+    if (longest < 1 || (longest <= maxSize && file.size < 30 * 1024 && file.type === 'image/webp')) return undefined
+    const scale = Math.min(1, maxSize / longest)
+    canvas = document.createElement('canvas')
+    const width = canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+    const height = canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return undefined
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(bitmap, 0, 0, width, height)
+    const blob = await new Promise<Blob | null>(resolve => canvas!.toBlob(resolve, 'image/webp', 0.78))
+    if (blob?.type !== 'image/webp' || !blob.size || blob.size >= file.size) return undefined
+    const name = file.name.replace(/\.[^.]+$/, '') + '.thumb.webp'
+    return new File([blob], name, { type: blob.type })
+  } catch {
+    return undefined
+  } finally {
+    bitmap?.close()
+    if (canvas) canvas.width = canvas.height = 0
+  }
+}

@@ -20,7 +20,7 @@ export type Asset = {
 }
 export type TokenFolder = { id: string; parentId: string; name: string; owner: string; preset?: TokenPreset }
 export const builtinOf = (a: Asset) => a.url ? '' : a.source || a.id
-export type Board = Asset & { width: number; height: number; grid: Grid }
+export type Board = Asset & { width: number; height: number; grid: Grid; thumbUrl?: string }
 export type Catalog = {
   mapFolders?: TokenFolder[]
   maps: Board[]; assets: Asset[]; folders?: { maps: string[]; assets: string[] }; tokenFolders?: TokenFolder[]
