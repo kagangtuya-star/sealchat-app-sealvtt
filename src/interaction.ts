@@ -4,7 +4,7 @@ import type { Numbering, Placement } from './deployment'
 import { effectiveMarks, hitDrawing, pieceLayout, render, snap, type Overlay } from './render'
 import { corners, markHandle, transformMark } from './markGeometry'
 import {
-  clamp, defaultWeather, distance, hits, isText, privileged, fogs, walls, type Mark, type Piece, type Point,
+  clamp, defaultMoveSpeed, defaultWeather, distance, hits, isText, privileged, fogs, walls, type Mark, type Piece, type Point,
 } from './model'
 import shortcuts from './legacy/shortcuts'
 
@@ -19,7 +19,7 @@ export const tools = [
   ['wall', 'wall-brick', '墙体与门窗'],
   ['light', 'sun', '光照'],
   ['weather', 'cloud-rain', '天气'],
-  ['grid', 'grid-3x3', '网格'],
+  ['grid', 'grid-3x3', '地图设置 · 网格与移动速度'],
 ]
 export const choices: Record<string, string[][]> = {
   brush: [
@@ -267,7 +267,11 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     poly: Point[] = [],
     trail: Point[] = []
   const pointers = new Map<number, Point>()
+  let travelFrame = 0
   function cancel() {
+    cancelAnimationFrame(travelFrame)
+    travelFrame = 0
+    over.destination = undefined
     clearTimeout(long)
     if (gesture?.items) release(gesture)
     gesture = null
@@ -478,7 +482,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     void g.lock.then((ok: boolean) => ok && call({ op: 'release', items: g.items, gesture: g.id }).catch(() => {}))
   }
   function down(e: PointerEvent) {
-    if (!state.value) return
+    if (!state.value || gesture?.arriving) return
     const editing = !!over.editing
     finishCaption()
     finishText()
@@ -552,11 +556,13 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
         const items = selected.value.map(({ id, x, y, version }) => ({ id, x, y, version }))
         const g = (gesture = { ...start, items, corner, size: t.size, kind: 'token', id: `${Date.now()}:${e.pointerId}`, lock: Promise.resolve(false) } as any)
         g.lock = call({ op: 'lock', items, gesture: g.id })
-          .then(() => true)
+          .then(() => {
+            g.ready = true
+            return true
+          })
           .catch((err) => {
             if (gesture === g) {
-              gesture = null
-              over.drag = {}
+              cancel()
             }
             tell(err)
             return false
@@ -641,6 +647,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     }
     const g = gesture,
       p = position(e)
+    if (g?.arriving) return
     if (!g) {
       const handle = handleAt(world(client))
       const m = selectedMark.value
@@ -702,11 +709,13 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       } else {
         const target = { x: ref.x + dx, y: ref.y + dy }
         const anchor = e.ctrlKey || e.metaKey ? target : snap(target, grid.value)
-        items = g.items.map((t: Piece) => {
-          const q = bounded({ x: t.x + anchor.x - ref.x, y: t.y + anchor.y - ref.y })
-          over.drag[t.id] = q
-          return { id: t.id, ...q }
-        })
+        over.destination = bounded(anchor)
+        g.targets = g.items.map((t: Piece) => bounded({ x: t.x + anchor.x - ref.x, y: t.y + anchor.y - ref.y }))
+        if (!travelFrame) {
+          g.last = performance.now()
+          travelFrame = requestAnimationFrame(travel)
+        }
+        return
       }
       if (performance.now() - lastDrag > 32) {
         lastDrag = performance.now()
@@ -724,11 +733,56 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       if (!privileged(over.draft) && performance.now() - lastSignal > 100) signal('sketch', p, pts, false)
     }
   }
+  // Keep the pointer target separate from the displayed pose. A long move
+  // retains its lease until arrival but creates just one undoable operation.
+  function travel(now: number) {
+    travelFrame = 0
+    const g = gesture
+    if (!g?.targets || !state.value) return
+    const step = Math.max(0, now - g.last) / 1000 * grid.value.size * (grid.value.moveSpeed ?? defaultMoveSpeed)
+    g.last = now
+    let arrived = true
+    const items = g.items.map((t: Piece, i: number) => {
+      const from = over.drag[t.id] || t, to = g.targets[i]
+      const d = distance(from, to)
+      const k = d > step ? step / d : 1
+      if (k < 1) arrived = false
+      const point = k === 1 ? to : { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k }
+      over.drag[t.id] = point
+      return { id: t.id, ...point }
+    })
+    if (g.ready && now - lastDrag >= (arrived && g.settled ? 500 : 32)) {
+      lastDrag = now
+      api.send({ op: 'drag', items, gesture: g.id })
+      g.settled = arrived
+    }
+    if (arrived && g.arriving) void commitMove(g)
+    else travelFrame = requestAnimationFrame(travel)
+  }
+  async function commitMove(g: any) {
+    g.arriving = true
+    over.destination = undefined
+    api.cancelDrag()
+    const items = g.items.map((t: Piece) => ({ id: t.id, version: t.version, patch: over.drag[t.id] }))
+    if (await g.lock && gesture === g) {
+      const res = await update({ op: 'batch', items, gesture: g.id })
+      if (!res) release(g)
+    }
+    if (gesture === g) {
+      gesture = null
+      over.drag = {}
+    }
+  }
   async function up(e: PointerEvent) {
     pointers.delete(e.pointerId)
     clearTimeout(long)
     const g = gesture
-    if (!g || !state.value) return
+    if (!g || !state.value || g.arriving) return
+    if (g.kind === 'token' && g.moved) {
+      g.arriving = true
+      if (!travelFrame) await commitMove(g)
+      return
+    }
     gesture = null
     if (g.kind === 'pan') {
       if (g.right && !g.moved) context(e)
@@ -740,17 +794,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     } else if (g.kind === 'bar') {
       if (!g.moved) quick(g.client, g.hit, true)
     } else if (g.kind === 'token') {
-      api.cancelDrag()
-      const items = g.items.map((t: Piece) => ({ id: t.id, version: t.version, patch: over.drag[t.id] }))
-      if (!g.moved) {
-        release(g)
-        return
-      }
-      if (await g.lock) {
-        const res = await update({ op: 'batch', items, gesture: g.id })
-        if (!res) release(g)
-      }
-      over.drag = {}
+      release(g)
     } else if (g.kind === 'box') {
       over.selected = state.value.scene.pieces
         .filter((t) => (t.x - p.x) * (t.x - g.p.x) <= 0 && (t.y - p.y) * (t.y - g.p.y) <= 0)
@@ -936,6 +980,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     window.addEventListener('keyup', keyUp)
   })
   onBeforeUnmount(() => {
+    cancelAnimationFrame(travelFrame)
     observer.disconnect()
     window.removeEventListener('keydown', key)
     window.removeEventListener('keyup', keyUp)
