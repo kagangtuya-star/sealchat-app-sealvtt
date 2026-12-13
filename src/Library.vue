@@ -1,6 +1,14 @@
+<script lang="ts">
+import { ref as sessionRef } from 'vue'
+const autoCompress = sessionRef(true)
+</script>
+
 <script setup lang="ts">
+import { prepareImage } from './imageCompression'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { libraryDrag, thumb } from './assets'
+import { downloadMap, readMapFile } from './mapTransfer'
+import { mapGeometry } from './wallData'
 import { ancestors, defaultGrid, type Asset, type TokenFolder } from './model'
 import TokenTemplate from './TokenTemplate.vue'
 import type { Numbering } from './deployment'
@@ -252,9 +260,12 @@ function actionsFor(items: Asset[]): Action[] {
   if (!n) return []
   const list: Action[] = []
   if (maps.value) {
-    if (n === 1)
+    if (n === 1) {
       list.push({ key: 'open', icon: 'map', label: '切换到此地图', n: s.board.id === items[0].id ? 0 : 1,
         run: () => switchTo(items[0].id) })
+      list.push({ key: 'exportMap', icon: 'save', label: '导出 DD2VTT', n: Number(s.gm && !s.preview && !progress.value),
+        run: () => exportMap(items[0].id) })
+    }
   } else {
     list.push({ key: 'place', icon: 'map-pin', label: n > 1 ? '放置到地图' : '放置', n: s.canEdit && !s.preview ? n : 0,
       run: () => place(items) })
@@ -459,6 +470,18 @@ function key(e: KeyboardEvent) {
   e.preventDefault()
   e.stopPropagation()
 }
+async function exportMap(id: string) {
+  if (progress.value) return
+  progress.value = '导出中'
+  try {
+    const result = await props.api.call({ op: 'exportMap', id })
+    await downloadMap(result.board, result.walls)
+  } catch (e: any) {
+    props.api.tell(`地图导出失败：${e.message || e}`)
+  } finally {
+    progress.value = ''
+  }
+}
 async function add(files?: FileList | null) {
   dragging.value = false
   if (!input.value || !files?.length || progress.value || !writable.value) return
@@ -466,35 +489,45 @@ async function add(files?: FileList | null) {
   const destination = current.value?.name || folder.value || '我的上传'
   const folderId = current.value?.id
   const queue = Array.from(files)
+  const compress = autoCompress.value
+  let before = 0, after = 0
   const failed: string[] = []
   const owner = state.value!.uid
   input.value.value = report.value = ''
   try {
     for (const [i, file] of queue.entries()) {
       if (!writable.value || state.value?.uid !== owner) return
-      progress.value = `${i + 1}/${queue.length}`
+      const count = `${i + 1}/${queue.length}`
+      progress.value = `读取 ${count}`
       try {
-        if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) throw Error('不支持的图片格式')
-        const bitmap = await createImageBitmap(file)
-        const { width, height } = bitmap
-        bitmap.close()
-        if (map && (Math.min(width, height) < 64 || Math.max(width, height) > 16384))
-          throw Error('地图边长需在 64 到 16384 像素之间')
-        const result = await upload(file)
+        const dd = map && /\.(dd2vtt|df2vtt|uvtt)$/i.test(file.name) ? await readMapFile(file) : undefined
+        const image = dd?.image || file
+        if (!/^image\/(png|jpeg|webp|gif)$/.test(image.type)) throw Error('不支持的图片格式')
+        const { file: ready, width, height } = await prepareImage(image, map, compress, () => {
+          progress.value = `压缩 ${count}`
+        })
+        if (!writable.value || state.value?.uid !== owner) return
+        const geometry = dd ? mapGeometry(dd.data, { width, height }) : { grid: defaultGrid }
+        progress.value = `上传 ${count}`
+        const result = await upload(ready)
         if (!writable.value || state.value?.uid !== owner) return
         const item = await props.api.call({
           op: map ? 'map' : 'asset', url: result.url,
           name: (file.name.replace(/\.[^.]+$/, '').trim() || file.name).slice(0, 64),
-          folder: destination, folderId, width, height, grid: defaultGrid,
+          folder: destination, folderId, width, height, ...geometry,
         })
+        before += image.size
+        after += ready.size
         if (map && queue.length === 1) await switchTo(item.id)
       } catch (e: any) {
         failed.push(`${file.name}：${e.message || e}`)
       }
     }
-    if (failed.length) {
-      const text = `${failed.length}/${queue.length} 上传失败，${failed[0]}`
-      if (input.value) notify(text, 'error')
+    if (failed.length || after < before) {
+      const size = (n: number) => n >= 1048576 ? `${(n / 1048576).toFixed(2)} MiB` : `${Math.ceil(n / 1024)} KiB`
+      const text = failed.length ? `${failed.length}/${queue.length} 上传失败，${failed[0]}`
+        : `已上传 ${queue.length} 张，${size(before)} → ${size(after)}，节省 ${Math.round(100 * (before - after) / before)}%`
+      if (input.value) notify(text, failed.length ? 'error' : 'ok')
       else props.api.tell(text)
     }
   } finally {
@@ -550,17 +583,20 @@ async function deleteFolder() {
         type="file"
         hidden
         ref="input"
-        accept="image/png,image/webp,image/jpeg,image/gif"
+        :accept="'image/png,image/webp,image/jpeg,image/gif' + (maps ? ',.dd2vtt,.df2vtt,.uvtt' : '')"
         multiple
         @change="add(input?.files)"
       />
-      <button v-if="writable" :disabled="!!progress" class="primary" title="上传图片" @click="input?.click()">
+      <button v-if="writable" :disabled="!!progress" class="primary" :title="maps ? '上传地图图片或 DD2VTT' : '上传图片'" @click="input?.click()">
         <Icon name="upload" />{{ progress || '上传' }}
       </button>
       <button title="关闭素材库" @click="emit('close')"><Icon name="x" /></button>
     </div>
     <div class="row">
       <Icon name="search" /><input v-model="query" placeholder="搜索" aria-label="搜索素材" />
+      <label v-if="writable" class="row" title="上传时自动压缩为 WebP（本次会话）">
+        <input v-model="autoCompress" type="checkbox" :disabled="!!progress" />自动压缩
+      </label>
       <select v-model="folder" class="narrow" aria-label="素材文件夹" :disabled="!!progress">
         <option value="">全部文件夹</option>
         <option v-for="f in folderList" :key="f.id" :value="f.id">{{ f.title }}</option>
