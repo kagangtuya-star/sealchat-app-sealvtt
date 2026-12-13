@@ -3,6 +3,10 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "description": "多人同步虚拟桌面，支持地图、棋子、墙体、灯光与动态视野。",
+  "repository": "https://github.com/kagangtuya-star/sealchat-app-sealvtt",
+  "keywords": ["trpg", "vtt", "maps"],
+  "sealchat": { "release": { "category": "tabletop" } },
   "scripts": {
     "sealchat": "node sealchat.mjs",
     "dev": "node sealchat.mjs app dev .",
