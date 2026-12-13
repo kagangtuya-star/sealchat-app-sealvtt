@@ -414,6 +414,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   if (op === 'spawn' && input.catalogRevision !== undefined) fresh(input.catalogRevision === catalogDoc.revision)
   const key = `scene:${channel}:${board.id}`
   const doc = await read<Stored>(key, { assets: [] })
+  if (op === 'walls' && input.replace) fresh(input.revision === doc.revision)
   const room = roomFor(key)
   if ((activeBoards.get(channel)?.revision ?? -1) <= active.revision)
     activeBoards.set(channel, { board, revision: active.revision })
@@ -504,8 +505,8 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   room.previous = snapshot
   room.current = { revision, scene, projected }
   if (undo || op === 'redo') (undo ? history.redo : history.undo).push(from.pop()!)
-  else if (['spawn', 'batch', 'draw'].includes(op)) {
-    const delta = changes(old, scene, op === 'draw' ? 'marks' : 'pieces')
+  else if (['spawn', 'batch', 'draw', 'walls'].includes(op)) {
+    const delta = changes(old, scene, op === 'draw' || op === 'walls' ? 'marks' : 'pieces')
     history.undo.push(delta)
     if (history.undo.length > 32) history.undo.shift()
     history.redo = []

@@ -3,6 +3,7 @@ import type { connection } from './connection'
 import type { Numbering, Placement } from './deployment'
 import { effectiveMarks, hitDrawing, pieceLayout, render, snap, type Overlay } from './render'
 import { corners, markHandle, transformMark } from './markGeometry'
+import { wallCapacity } from './geometry'
 import {
   clamp, defaultMoveSpeed, defaultWeather, distance, hits, isText, privileged, fogs, walls, type Mark, type Piece, type Point,
 } from './model'
@@ -55,6 +56,7 @@ export const choices: Record<string, string[][]> = {
   ],
   wall: [
     ['wall', '墙体'],
+    ['wallPath', '连续画墙'],
     ['door', '门'],
     ['window', '窗'],
     ['toggle', '开关'],
@@ -82,7 +84,7 @@ export const toolIcons: Record<string, string> = {
   fog: 'cloud-fog', fogBrush: 'paintbrush', fogPoly: 'lasso', reveal: 'square-dashed', revealBrush: 'eraser',
   revealPoly: 'lasso-select', toggle: 'toggle-left', wall: 'wall-brick', door: 'door-open',
   window: 'square-split-vertical', light: 'sun', ping: 'map-pin', laser: 'target', sketch: 'pen-tool',
-  grid: 'move', calibrate: 'scan-eye',
+  grid: 'move', calibrate: 'scan-eye', wallPath: 'polygon',
 }
 const copy = <T>(t: T): T => JSON.parse(JSON.stringify(t))
 type TokenHit = { t: Piece; bar?: number; field?: 'label' | 'mark' }
@@ -455,7 +457,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (hit) quick(client, hit)
   }
   function makeMark(p: Point): Mark {
-    const kind = mode.value
+    const kind = mode.value === 'wallPath' ? 'wall' : mode.value
     return {
       id: '',
       kind,
@@ -474,7 +476,12 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     }
   }
   function finish() {
-    if (poly.length > 2 && over.draft) commitMark({ ...over.draft, points: poly })
+    if (mode.value === 'wallPath' && poly.length > 1) {
+      if (poly.length - 1 > wallCapacity(state.value!.scene.marks))
+        return tell('场景对象过多，请回退部分墙段')
+      const items = poly.slice(1).map((p, i) => ({ kind: 'wall', open: false, points: [poly[i], p] }))
+      void update({ op: 'walls', replace: false, items })
+    } else if (poly.length > 2 && over.draft) commitMark({ ...over.draft, points: poly })
     poly = []
     over.draft = undefined
   }
@@ -623,13 +630,18 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       gesture = { ...start, kind: 'addText', mark: makeMark(p) }
       return
     }
-    if (['polygon', 'fogPoly', 'revealPoly'].includes(mode.value)) {
+    if (['polygon', 'fogPoly', 'revealPoly', 'wallPath'].includes(mode.value)) {
+      const wall = mode.value === 'wallPath'
+      if (wall && poly.length && distance(poly[poly.length - 1], p) < 2 / cam.z) return
+      if (wall && poly.length > wallCapacity(state.value.scene.marks)) return tell('墙段已达上限')
       if (poly.length > 2 && distance(poly[0], p) < 10 / cam.z) {
+        if (wall) poly.push(poly[0])
         finish()
         return
       }
       poly.push(p)
       over.draft = { ...makeMark(p), points: [...poly, p] }
+      if (wall) Object.assign(over.draft, { opacity: 1, dash: 'solid', blend: false })
       return
     }
     gesture = start
@@ -828,6 +840,16 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       e.target instanceof HTMLSelectElement
     )
       return
+    if (mode.value === 'wallPath' && poly.length) {
+      if (e.key === 'Escape') return cancel()
+      if (e.key === 'Backspace' || e.key === 'Delete' || shortcuts.undo(e)) {
+        e.preventDefault()
+        poly.pop()
+        if (!poly.length) cancel()
+        else if (over.draft) over.draft.points = [...poly, ...over.draft.points.slice(-1)]
+        return
+      }
+    }
     if (e.key === 'Escape') {
       if (over.editing) return finishText(true)
       choose('select')

@@ -8,7 +8,7 @@ const props = defineProps<{ tool: string; mode: string; selected: boolean; comba
 defineEmits(['choose', 'close', 'remove', 'finish'])
 const strip = ref<HTMLElement>()
 const expanded = ref(!props.compact)
-const settings = computed(() => props.selected || ['light', 'fog'].includes(props.tool) || (['brush', 'cone', 'grid', 'weather'].includes(props.tool)
+const settings = computed(() => props.selected || ['light', 'fog', 'wall'].includes(props.tool) || (['brush', 'cone', 'grid', 'weather'].includes(props.tool)
   && !['moveMark', 'erase'].includes(props.mode)))
 const position = ref<{ left: string; top: string }>()
 let drag: { dx: number; dy: number } | undefined
@@ -54,6 +54,9 @@ onBeforeUnmount(() => {
           <Icon :name="toolIcons[key]" />
         </button>
         <button v-if="mode === 'polygon' || mode.endsWith('Poly')" title="闭合多边形" aria-label="闭合多边形" @click="$emit('finish')">
+          <Icon name="check" />
+        </button>
+        <button v-if="mode === 'wallPath'" title="结束连续画墙" aria-label="结束连续画墙" @click="$emit('finish')">
           <Icon name="check" />
         </button>
       </div>

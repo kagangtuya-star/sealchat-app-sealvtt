@@ -637,6 +637,19 @@ export function render(
   const marks = effectiveMarks(scene.marks, over)
   for (const m of marks)
     if (m.id !== over.editing?.id && (!fogs.includes(m.kind) || gm)) drawMark(c, m, z)
+  if (gm && over.draft?.kind === 'wall') {
+    c.save()
+    c.strokeStyle = '#182623'
+    c.lineWidth = 1.5 / z
+    over.draft.points.slice(0, -1).forEach((p, i) => {
+      c.beginPath()
+      c.arc(p.x, p.y, (i ? 3.5 : 6) / z, 0, Math.PI * 2)
+      c.fillStyle = i ? '#fff' : '#79dfbf'
+      c.fill()
+      c.stroke()
+    })
+    c.restore()
+  }
   for (const m of marks)
     if (m.template && m.text) caption(c, markFrame(m, z).center, m.text, z, m.color)
   const moving = new Map<string, Point & { size?: number }>(over.live.moving.map((m: any) => [m.id, m.point]))

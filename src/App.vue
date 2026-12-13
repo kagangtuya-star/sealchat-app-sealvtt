@@ -12,6 +12,7 @@ import Library from './Library.vue'
 import TokenTemplate from './TokenTemplate.vue'
 import Initiative from './Initiative.vue'
 import ToolStrip from './ToolStrip.vue'
+import WallTransfer from './WallTransfer.vue'
 import StripRange from './StripRange.vue'
 import MapText from './MapText.vue'
 import { fontSize } from './markGeometry'
@@ -100,6 +101,8 @@ const labelMode = computed(() => ['text', 'note'].includes(shape.value))
 const filled = computed(() => selectedMark.value?.fill ?? (tool.value === 'cone' ? ink.templateFill : ink.fill))
 const strokes = [['solid', '实线'], ['dashed', '虚线'], ['dotted', '点线']] as const
 const confirm = ref('')
+const wallTransfer = ref(false)
+watch([tool, () => state.value?.board.id, gm], () => { wallTransfer.value = false })
 watch([tool, () => state.value?.board.id, () => state.value?.preview], () => { confirm.value = '' })
 const eyes = computed(() => scene.value.pieces.filter(p => !p.hidden && p.shareVision && p.sight > 0).length)
 const lights = computed(() => scene.value.pieces.filter(p => !p.hidden && p.lit && (p.light || p.dim)).length
@@ -519,11 +522,11 @@ onBeforeUnmount(api.stop)
           <div class="settings-group sliders">
             <StripRange v-if="labelMode" label="字号" icon="type" :min="6" :max="Math.max(100, style.fontSize || 0)"
               :value="selectedMark ? fontSize(selectedMark) : ink.fontSize"
-              @change="(fontSize, preview) => changeStyle({ fontSize }, preview)" />
+              @change="(fontSize: number, preview: boolean) => changeStyle({ fontSize }, preview)" />
             <StripRange v-else label="线宽" icon="paintbrush" :min="1" :max="48" :value="style.width"
-              @change="(width, preview) => changeStyle({ width }, preview)" />
+              @change="(width: number, preview: boolean) => changeStyle({ width }, preview)" />
             <StripRange label="不透明度" icon="contrast" :min="5" :max="100" percent :value="(style.opacity ?? 1) * 100"
-              @change="(v, preview) => changeStyle({ opacity: v / 100 }, preview)" />
+              @change="(v: number, preview: boolean) => changeStyle({ opacity: v / 100 }, preview)" />
           </div>
         </template>
         <template v-if="tool === 'fog'">
@@ -537,6 +540,9 @@ onBeforeUnmount(api.stop)
             {{ confirm === 'clearFog' ? '确认清除' : '清除手绘' }}
           </button>
         </template>
+        <button v-if="tool === 'wall' && gm" class="fog-action" @click="wallTransfer = true">
+          <Icon name="square-code" :size="16" />墙体 JSON / DD2VTT
+        </button>
         <section v-if="tool === 'light' || tool === 'fog'" class="vision" aria-label="迷雾与光照">
           <div>
             <button role="switch" aria-label="启用迷雾" :aria-checked="scene.fogEnabled !== false"
@@ -569,6 +575,7 @@ onBeforeUnmount(api.stop)
           </div>
         </section>
       </ToolStrip>
+      <WallTransfer v-if="wallTransfer && gm" :api="api" :state="state" @close="wallTransfer = false" />
       <TokenHud v-if="menu && !menu.form && selected.length && !state.preview" :key="menu.tokens.map((t) => t.id).join()"
         :menu="menu" :gm="gm" :api="api" :cam="cam" :over="over" :grid="grid"
         @form="openForm" @inspect="inspect()" @batch="batch($event)" @close="menu = undefined" />

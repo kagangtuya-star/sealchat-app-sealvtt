@@ -320,6 +320,21 @@ export function edit(
   busy: (id: string) => boolean,
 ) {
   const { op } = input
+  if (op === 'walls') {
+    allow(gm)
+    requireThat(Array.isArray(input.items) && input.items.length > 0 && input.items.length <= 350)
+    requireThat(typeof input.replace === 'boolean')
+    const added = input.items.map((item: any) => {
+      requireThat(walls.includes(item?.kind) && typeof item.open === 'boolean')
+      requireThat(Array.isArray(item.points) && item.points.length === 2)
+      const [a, b] = item.points.map((p: Point) => point(p, board))
+      requireThat(a.x !== b.x || a.y !== b.y)
+      return mark({ kind: item.kind, points: [a, b], open: item.open, color: '#ff7373', width: 5 } as Mark, board, gm)
+    })
+    if (input.replace) scene.marks = scene.marks.filter(m => !walls.includes(m.kind))
+    scene.marks.push(...added)
+    return
+  }
   const view = sight(scene, board)
   const editable = (id: string) => {
     const p = scene.pieces.find((t) => t.id === id)

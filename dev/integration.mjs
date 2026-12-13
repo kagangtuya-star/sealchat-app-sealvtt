@@ -62,6 +62,24 @@ try {
   await assert.rejects(player('readBad', { gm: true }), denied)
   await assert.rejects(player('switch', { id: 'Grass' }), denied)
   await assert.rejects(player('draw', { mark: { kind: 'wall' } }), denied)
+  const chain = {
+    replace: false,
+    items: [10, 20].map(x => ({ kind: 'wall', open: false, points: [{ x, y: 10 }, { x: x + 10, y: 10 }] })),
+  }
+  await assert.rejects(player('walls', chain), denied)
+  const prior = await gm('read')
+  await gm('walls', chain)
+  const added = await gm('read')
+  assert.equal(added.scene.marks.length, prior.scene.marks.length + 2)
+  assert.equal((await player('read')).scene.marks.some(m => m.kind === 'wall'), false)
+  await assert.rejects(gm('walls', { ...chain, replace: true, revision: prior.revision }),
+    e => e.code === 'REVISION_CONFLICT')
+  await gm('walls', { replace: true, items: chain.items.slice(0, 1), revision: added.revision })
+  assert.equal((await gm('read')).scene.marks.filter(m => m.kind === 'wall').length, 1)
+  await gm('undo')
+  assert.deepEqual((await gm('read')).scene.marks, added.scene.marks)
+  await gm('undo')
+  assert.deepEqual((await gm('read')).scene.marks, prior.scene.marks)
   const note = {
     kind: 'note', text: '第一行\n  第二行', fontSize: 32, color: '#ffcc33', width: 4,
     points: [{ x: 180, y: 180 }, { x: 180, y: 180 }],
