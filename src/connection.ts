@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { SealChatEmbed, type ChannelEmbedClient } from '@sealchat/channel-app-sdk'
-import type { State, Mark, Piece, Point } from './model'
+import { unpackMask, type State, type Mark, type Piece, type Point } from './model'
 
 // Member avatars can be attachment IDs, not URLs. Keep the gateway's deployment prefix.
 function avatarURL(value?: string) {
@@ -37,13 +37,20 @@ export function connection() {
   type Pose = Point & { size?: number }
   type Motion = { id: string; user: string; point: Pose; from: Pose; target: Pose; at: number; until: number }
   const motion = new Map<string, Motion>()
+  let lighting: { mask: string; edges: string; until: number; user: string } | undefined
   const noteListeners = new Set<(signal: { doc: string; rev: number }) => void>()
   const signals = new Map<string, any>()
+  let rpcFrames = false, sending = false, frameTimer = 0
+  const queued = new Map<string, any>()
   function resetLive() {
+    queued.clear()
+    clearTimeout(frameTimer)
+    frameTimer = 0
     clearTimeout(expiry)
     cancelAnimationFrame(animation)
     animation = 0
     motion.clear()
+    lighting = undefined
     signals.clear()
     live.value = { moving: [], signals: [] }
   }
@@ -67,15 +74,21 @@ export function connection() {
       if (signal.until <= now) signals.delete(key)
       else next = Math.min(next, signal.until)
     }
-    live.value = { moving: [...motion.values()], signals: [...signals.values()] }
+    if (lighting && lighting.until <= now) lighting = undefined
+    if (lighting) next = Math.min(next, lighting.until)
+    live.value = { moving: [...motion.values()], signals: [...signals.values()], mask: lighting?.mask, edges: lighting?.edges }
     if (moving) animation = requestAnimationFrame(paint)
     else if (Number.isFinite(next)) expiry = window.setTimeout(paint, next - now + 1)
   }
   function receive(frame: any, privateFrame = false) {
     const current = state.value
-    if (!current || current.uid === frame.user || current.board.id !== frame.board || current.revision !== frame.revision ||
+    if (!current || current.board.id !== frame.board || current.revision !== frame.revision ||
         (privateFrame && (!current.gm || current.preview))) return
     const now = performance.now()
+    if (frame.lighting && current.mask) {
+      lighting = { mask: unpackMask(frame.lighting, current.mask.length), edges: frame.edges, until: now + 1200, user: frame.user }
+    } else if (frame.moving?.length === 0 && lighting?.user === frame.user) lighting = undefined
+    else if (current.uid === frame.user) return
     if (frame.moving) {
       const ids = new Set(frame.moving.map((m: any) => m.id))
       for (const [id, m] of motion) if (m.user === frame.user && !ids.has(id)) motion.delete(id)
@@ -131,7 +144,7 @@ export function connection() {
             pieces: merge(prev.scene.pieces, delta.pieces),
             marks: merge(prev.scene.marks, delta.marks),
           }
-          state.value = { ...prev, ...base, mask: base.mask ?? prev.mask, scene }
+          state.value = { ...prev, ...base, mask: base.mask ?? prev.mask, edges: base.edges ?? prev.edges, scene }
         } else state.value = unchanged ? { ...prev, ...base } : base
         if (prev?.revision !== result.revision || prev?.board.id !== result.board.id ||
           prev?.gm !== result.gm || prev?.preview !== result.preview)
@@ -149,11 +162,43 @@ export function connection() {
     } while (dirty && !closed && !offline)
     pending = undefined
   }
+  // One in-flight fallback call; replace stale pointer positions while waiting.
+  function flushFrames() {
+    if (sending || frameTimer || !queued.size || closed || offline) return
+    const [key, payload] = queued.entries().next().value!
+    queued.delete(key)
+    sending = true
+    void client.backend.call('vtt.frame', payload).catch((error: any) => {
+      if (!offline && !closed && error?.code !== 'WS_OFFLINE') tell(error)
+    }).finally(() => {
+      sending = false
+      if (!closed) frameTimer = window.setTimeout(() => {
+        frameTimer = 0
+        flushFrames()
+      }, 50)
+    })
+  }
   function send(data: any) {
     const current = state.value
     if (!current || !current.canEdit || current.preview || closed || offline) return
     const payload = JSON.parse(JSON.stringify({ ...data, board: current.board.id, revision: current.revision }))
-    void client.realtime.send('vtt', payload, data.kind || data.op).catch(error => {
+    const key = data.kind || data.op
+    if (rpcFrames) {
+      queued.set(key, payload)
+      flushFrames()
+      return
+    }
+    const generation = epoch
+    void client.realtime.send('vtt', payload, key).catch(error => {
+      if (generation !== epoch || offline || closed) return
+      if (/unknown method\s+realtime\.send/i.test(error?.message || String(error))) {
+        rpcFrames = true
+        if (state.value?.board.id === payload.board && state.value.revision === payload.revision) {
+          queued.set(key, payload)
+          flushFrames()
+        }
+        return
+      }
       if (!offline && !closed && error?.code !== 'WS_OFFLINE') tell(error)
     })
   }
@@ -256,7 +301,10 @@ export function connection() {
     connected,
     call,
     send,
-    cancelDrag() { client?.realtime.cancel('vtt', 'drag') },
+    cancelDrag() {
+      queued.delete('drag')
+      client?.realtime.cancel('vtt', 'drag')
+    },
     // Notebook RPC. Signals only say which page moved to which revision.
     notes: (data: any) => client.backend.call<any>('notes', JSON.parse(JSON.stringify(data))),
     onNotes(fn: (signal: { doc: string; rev: number }) => void) {
