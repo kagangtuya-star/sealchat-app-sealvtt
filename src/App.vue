@@ -165,6 +165,9 @@ function light(field: 'fogEnabled' | 'dynamic' | 'dark', value: boolean) {
   confirm.value = ''
   void update({ op: 'lighting', [field]: value })
 }
+function togglePlayerDoors() {
+  void update({ op: 'doorPolicy', allowPlayerDoors: !scene.value.allowPlayerDoors })
+}
 function danger(op: string) {
   if (confirm.value === op) {
     void update({ op })
@@ -398,6 +401,7 @@ onBeforeUnmount(api.stop)
             :title="label"
             :aria-label="label"
             :class="{ active: tool === id, flagged: (id === 'weather' && weatherOn) ||
+              (id === 'wall' && !!scene.allowPlayerDoors) ||
               (scene.fogEnabled !== false && (id === 'fog' || (id === 'light' && scene.dynamic))) }"
             :aria-pressed="tool === id"
             @click="pickTool(id)"
@@ -426,6 +430,16 @@ onBeforeUnmount(api.stop)
               <Icon name="rotate-ccw" :size="15" />{{ Math.round(selectedMark.rotation || 0) % 360 }}°
             </button>
           </template>
+          <button
+            v-if="tool === 'wall' && gm"
+            :class="{ active: !!scene.allowPlayerDoors }"
+            :aria-pressed="!!scene.allowPlayerDoors"
+            :title="scene.allowPlayerDoors ? '允许非GM开关门：已开启（点击关闭）' : '允许非GM开关门：已关闭（点击开启）'"
+            :aria-label="scene.allowPlayerDoors ? '禁止非GM开关门' : '允许非GM开关门'"
+            @click="togglePlayerDoors"
+          >
+            <Icon :name="scene.allowPlayerDoors ? 'lock-open' : 'lock'" :size="16" />
+          </button>
           <template v-if="tool === 'weather' && over.weather">
             <select class="weather-preset" title="天气预设" aria-label="天气预设" @change="preset">
               <option value="">预设…</option>
@@ -540,9 +554,22 @@ onBeforeUnmount(api.stop)
             {{ confirm === 'clearFog' ? '确认清除' : '清除手绘' }}
           </button>
         </template>
-        <button v-if="tool === 'wall' && gm" class="fog-action" @click="wallTransfer = true">
-          <Icon name="square-code" :size="16" />墙体 JSON / DD2VTT
-        </button>
+        <template v-if="tool === 'wall' && gm">
+          <button
+            class="fog-action"
+            role="switch"
+            :aria-checked="!!scene.allowPlayerDoors"
+            :class="{ active: !!scene.allowPlayerDoors }"
+            title="开启后，非GM玩家可点击视野内的门图标开关门（默认关闭）"
+            @click="togglePlayerDoors"
+          >
+            <Icon :name="scene.allowPlayerDoors ? 'door-open' : 'lock'" :size="15" />
+            {{ scene.allowPlayerDoors ? '非GM开门：开' : '非GM开门：关' }}
+          </button>
+          <button class="fog-action" @click="wallTransfer = true">
+            <Icon name="square-code" :size="16" />墙体 JSON / DD2VTT
+          </button>
+        </template>
         <section v-if="tool === 'light' || tool === 'fog'" class="vision" aria-label="迷雾与光照">
           <div>
             <button role="switch" aria-label="启用迷雾" :aria-checked="scene.fogEnabled !== false"

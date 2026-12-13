@@ -240,8 +240,12 @@ export const weatherPresets: WeatherPreset[] = [
     [120, 0.7], ['#2e3550', 0.3]),
 ]
 export const weatherPresetGroups = Array.from(new Set(weatherPresets.map((p) => p.group)))
+export type DoorView = { id: string; version: number; center: Point; open: boolean }
+export type Collider = [number, number, number, number]
 export type Scene = {
   glows?: (Point & { radius: number; color: string; opacity: number; beam?: Mark['beam'] })[]
+  doors?: DoorView[]
+  colliders?: Collider[]
   grid: Grid
   pieces: Piece[]
   marks: Mark[]
@@ -250,6 +254,7 @@ export type Scene = {
   fogEnabled?: boolean
   dynamic: boolean
   dark: boolean
+  allowPlayerDoors?: boolean
   timer?: number
   weather?: Weather
 }

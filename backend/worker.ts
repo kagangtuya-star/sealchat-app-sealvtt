@@ -17,6 +17,7 @@ import { explore, lightingFrame, sight } from './sight.ts'
 import { notes } from './notes.ts'
 import { assignFolder, destination, editFolder, editTemplate, mapLibrary, migrateFolders, publicTemplate } from './templates.ts'
 import { geometry, maxGeometry, packScene, unpackScene, type PackedScene } from '../src/geometry.ts'
+import { resolveMove, wallColliders, waypointsBlocked } from '../src/collision.ts'
 import { registerImports } from './imports.ts'
 import type { ChannelAppBackendContext, SealChatBackendApi } from '@sealchat/channel-app-sdk'
 
@@ -126,8 +127,8 @@ async function store(doc: Doc<Stored>, scene: Scene) {
   }
 }
 
-type Lease = { user: string; until: number; gesture?: string; pose?: Point; revision?: number; at?: number }
-type Change = { id: string; before?: Piece | Mark; after?: Piece | Mark }
+type Lease = { user: string; until: number; gesture?: string; pose?: Point; validPose?: Point; revision?: number; at?: number }
+type Change = { id: string; before?: Piece | Mark; after?: Piece | Mark; path?: Point[] }
 type History = { changes: Change[]; key: 'marks' | 'pieces' }
 type Snapshot = {
   revision: number
@@ -164,7 +165,7 @@ function roomFor(key: string) {
   for (const [k, v] of r.leases) if (v.until <= now) r.leases.delete(k)
   return r
 }
-function changes(old: Scene, scene: Scene, key: History['key']): History {
+function changes(old: Scene, scene: Scene, key: History['key'], paths: Map<string, Point[]>): History {
   const before = new Map<string, Mark | Piece>(),
     after = new Map<string, Mark | Piece>()
   for (const p of old[key]) before.set(p.id, p)
@@ -174,7 +175,7 @@ function changes(old: Scene, scene: Scene, key: History['key']): History {
     key,
     changes: ids
       .filter((id) => before.get(id)?.version !== after.get(id)?.version)
-      .map((id) => ({ id, before: before.get(id), after: after.get(id) })),
+      .map((id) => ({ id, before: before.get(id), after: after.get(id), path: paths.get(id) })),
   }
 }
 function restore(
@@ -188,6 +189,7 @@ function restore(
   requireThat(h, 'REVISION_CONFLICT', '暂无可撤销的编辑')
   const list: (Piece | Mark)[] = scene[h.key]
   const view = sight(scene, board)
+  const colliders = h.key === 'pieces' ? wallColliders(scene.marks) : []
   for (const c of h.changes) {
     const existing = list.find((p) => p.id === c.id)
     const expected = undo ? c.after : c.before
@@ -197,6 +199,11 @@ function restore(
       if (!obj || gm) continue
       if ('points' in obj) allow(!privileged(obj) && obj.points.every(view.visible))
       else allow(!obj.hidden && !obj.locked && view.visible(obj))
+    }
+    if (existing && replacement && !('points' in existing) && !('points' in replacement)) {
+      const via = c.path || []
+      const route = [existing, ...(undo ? via.slice().reverse() : via), replacement]
+      requireThat(!waypointsBlocked(route, colliders), 'BLOCKED_BY_WALL', '路径被墙体阻挡')
     }
     if (!replacement) fresh(!scene.battle.ids.includes(c.id))
     if (existing && replacement) list[list.indexOf(existing)] = clone(replacement)
@@ -578,9 +585,10 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   const scene = clone(old)
   const undo = op === 'undo'
   const from = undo ? history.undo : history.redo
+  const paths = new Map<string, Point[]>()
   let id: string | string[] | undefined
   if (undo || op === 'redo') restore(scene, from[from.length - 1], undo, gm, board, busy)
-  else id = edit(scene, board, catalog, gm, input, busy)
+  else id = edit(scene, board, catalog, gm, input, busy, paths)
   requireThat(scene.pieces.length <= 150, 'SCENE_FULL', '场景对象过多')
   const projected = explore(scene, board, true)
   if (board.importKey && legacyScene(doc, board.id) && old.marks.some(geometry) && !(await db.get(`seed:${board.id}`))) {
@@ -591,7 +599,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   room.current = { revision, scene, projected }
   if (undo || op === 'redo') (undo ? history.redo : history.undo).push(from.pop()!)
   else if (['spawn', 'batch', 'draw', 'walls'].includes(op)) {
-    const delta = changes(old, scene, op === 'draw' || op === 'walls' ? 'marks' : 'pieces')
+    const delta = changes(old, scene, op === 'draw' || op === 'walls' ? 'marks' : 'pieces', paths)
     history.undo.push(delta)
     if (history.undo.length > 32) history.undo.shift()
     history.redo = []
@@ -640,7 +648,10 @@ async function handleFrame(ctx: ChannelAppBackendContext, input: any) {
   const base = { user, board: board.id, revision }
   if (input.op === 'drag') {
     requireThat(Array.isArray(input.items) && input.items.length > 0 && input.items.length <= 150)
+    const colliders = wallColliders(scene.marks)
+    const bypassWalls = gm && input.bypassWalls === true
     const moving = []
+    const resolved = new Map<string, Point>()
     for (const item of input.items) {
       const lease = room.leases.get(item?.id)
       const token = scene.pieces.find(t => t.id === item?.id)
@@ -648,11 +659,16 @@ async function handleFrame(ctx: ChannelAppBackendContext, input: any) {
           !token || !valid(item) || (!gm && (token.locked || !view.ids.has(token.id)))) return
       const size = item.size
       if (size !== undefined && (!Number.isFinite(size) || size < 0.25 || size > 20)) return
-      moving.push({ id: token.id, point: { x: item.x, y: item.y, ...(size !== undefined ? { size } : {}) } })
+      const from = lease.validPose || { x: token.x, y: token.y }
+      const raw = { x: item.x, y: item.y }
+      const dest = !bypassWalls && colliders.length ? resolveMove(from, raw, colliders, board, true).point : raw
+      resolved.set(token.id, dest)
+      moving.push({ id: token.id, point: { x: dest.x, y: dest.y, ...(size !== undefined ? { size } : {}) } })
     }
     for (const item of moving) {
       const lease = room.leases.get(item.id)!
       lease.until = now + 5000
+      lease.validPose = resolved.get(item.id)
     }
     const tracking = scene.dynamic && scene.fogEnabled !== false
     let source = false

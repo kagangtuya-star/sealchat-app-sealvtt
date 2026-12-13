@@ -6,6 +6,7 @@ import {
   gridDistance,
 } from './legacy/helpers/grid'
 import { beamWidth, conePoints, corners, dimensions, markFrame, textLayout } from './markGeometry'
+import { doorMidpoint } from './collision'
 import { image, ruin, url } from './assets'
 import icons from './icons.json'
 import {
@@ -17,8 +18,10 @@ import {
   fogs,
   isText,
   pivotOf,
+  privileged,
   maskSize,
   walls,
+  type DoorView,
   type State,
   type Point,
   type Grid,
@@ -27,9 +30,13 @@ import {
   type Weather,
 } from './model'
 
+export type Layer = 'play' | 'wall' | 'light' | 'fog'
+export const layerOf = (tool: string): Layer =>
+  tool === 'wall' || tool === 'light' || tool === 'fog' ? tool : 'play'
 export type Camera = Point & { z: number }
 type Ctx = CanvasRenderingContext2D
 export type Overlay = {
+  layer?: Layer
   selected: string[]
   selectedMark?: string
   handles?: boolean
@@ -45,8 +52,10 @@ export type Overlay = {
   weather?: Weather
   live: { moving: any[]; signals: any[]; mask?: string; edges?: string }
   destination?: Point
+  blocked?: boolean
   cursors: boolean
   hover: string
+  hoverDoor?: string
   local?: Point
   // The token whose bars and captions the HUD currently replaces.
   hud?: string
@@ -181,12 +190,7 @@ function drawMark(c: Ctx, m: Mark, z: number, hit?: Point) {
   c.lineWidth = m.width
   if (m.dash !== 'solid') c.setLineDash(m.dash === 'dashed' ? [14, 10] : [1, 8])
   c.beginPath()
-  if (kind === 'light') {
-    if (!m.open && r) drawGlow(c, a, r, m.color, m.beam)
-    c.beginPath()
-    c.arc(a.x, a.y, 8 / z, 0, Math.PI * 2)
-    c.lineWidth = 2 / z
-  } else if (walls.includes(kind)) {
+  if (walls.includes(kind)) {
     c.strokeStyle = m.open
       ? '#68e5b6'
       : kind === 'door'
@@ -327,11 +331,11 @@ export function pieceLayout(t: Piece, grid: Grid, z: number, active = false) {
   return { radius, corner, barWidth, barTop, barHeight, compact, row, nameY,
     labelY: t.name ? nameY + 24 : nameY, orbit, markY: -Math.max(orbit + 12, corner) - 13 }
 }
-const glyphs = new Map<Effect, Path2D>()
-function badge(c: Ctx, key: Effect, x: number, y: number) {
+const glyphs = new Map<string, Path2D>()
+function iconPath(key: string) {
   if (!glyphs.has(key)) {
     const glyph = new Path2D()
-    for (const [tag, attrs] of icons[key] as [string, Record<string, string>][]) {
+    for (const [tag, attrs] of (icons as Record<string, [string, Record<string, string>][]>)[key] || []) {
       if (tag === 'path') glyph.addPath(new Path2D(attrs.d))
       if (tag === 'circle') {
         glyph.moveTo(+attrs.cx + +attrs.r, +attrs.cy)
@@ -340,6 +344,9 @@ function badge(c: Ctx, key: Effect, x: number, y: number) {
     }
     glyphs.set(key, glyph)
   }
+  return glyphs.get(key)!
+}
+function badge(c: Ctx, key: Effect, x: number, y: number) {
   c.save()
   c.translate(x, y)
   c.fillStyle = '#101817'
@@ -353,7 +360,109 @@ function badge(c: Ctx, key: Effect, x: number, y: number) {
   c.translate(-12, -12)
   c.lineWidth = 2.4
   c.lineJoin = c.lineCap = 'round'
-  c.stroke(glyphs.get(key)!)
+  c.stroke(iconPath(key))
+  c.restore()
+}
+export function doorBadgeRadius(z: number) {
+  return clamp(13 * Math.min(1, z * 1.4), 8.5, 13)
+}
+export function interactiveDoors(s: State, layer: Layer): DoorView[] {
+  if (layer !== 'play') return []
+  const gm = s.gm && !s.preview
+  if (gm) {
+    return s.scene.marks
+      .filter((m) => m.kind === 'door' && m.points.length >= 2)
+      .map(({ id, version, points, open }) => ({ id, version, center: doorMidpoint(points), open }))
+  }
+  return s.scene.allowPlayerDoors ? s.scene.doors || [] : []
+}
+export function doorAt(s: State, layer: Layer, p: Point, z: number): DoorView | undefined {
+  const hitR = doorBadgeRadius(z) + 3
+  let best: DoorView | undefined
+  let bestDist = hitR
+  for (const door of interactiveDoors(s, layer)) {
+    const d = distance(door.center, p) * z
+    if (d <= bestDist) {
+      bestDist = d
+      best = door
+    }
+  }
+  return best
+}
+function drawDoorControl(c: Ctx, door: DoorView, z: number, hovered: boolean) {
+  const mid = door.center
+  const r = doorBadgeRadius(z)
+  const color = door.open ? (hovered ? '#a8ffe2' : '#68e5b6') : hovered ? '#ffd596' : '#ffb659'
+  c.save()
+  c.translate(mid.x, mid.y)
+  c.scale(1 / z, 1 / z)
+  if (hovered) {
+    c.beginPath()
+    c.arc(0, 0, r + 3, 0, Math.PI * 2)
+    c.fillStyle = door.open ? '#68e5b633' : '#ffb65933'
+    c.fill()
+  }
+  c.beginPath()
+  c.arc(0, 0, r, 0, Math.PI * 2)
+  c.fillStyle = door.open ? '#13241fe8' : '#1b1a16ee'
+  c.strokeStyle = color
+  c.lineWidth = hovered ? 2.2 : 1.6
+  c.fill()
+  c.stroke()
+  const scale = (r * 1.15) / 24
+  c.scale(scale, scale)
+  c.translate(-12, -12)
+  c.strokeStyle = color
+  c.lineWidth = 2.1
+  c.lineJoin = c.lineCap = 'round'
+  c.stroke(iconPath(door.open ? 'door-open' : 'door-closed'))
+  c.restore()
+}
+function drawLightControl(c: Ctx, m: Mark, z: number) {
+  const [a, b = a] = m.points
+  const r = distance(a, b)
+  c.save()
+  if (r > 1) {
+    c.strokeStyle = m.open ? '#8ea09c' : m.color
+    c.globalAlpha = m.open ? 0.35 : 0.65
+    c.lineWidth = 1.4 / z
+    c.setLineDash([6 / z, 5 / z])
+    c.beginPath()
+    if (m.beam && m.beam.angle < 360) {
+      const start = ((m.beam.direction - 90 - m.beam.angle / 2) * Math.PI) / 180
+      c.moveTo(a.x, a.y)
+      c.arc(a.x, a.y, r, start, start + (m.beam.angle * Math.PI) / 180)
+      c.closePath()
+    } else {
+      c.arc(a.x, a.y, r, 0, Math.PI * 2)
+    }
+    c.stroke()
+  }
+  c.setLineDash([])
+  c.globalAlpha = m.open ? 0.55 : 1
+  c.translate(a.x, a.y)
+  c.scale(1 / z, 1 / z)
+  c.beginPath()
+  c.arc(0, 0, 11, 0, Math.PI * 2)
+  c.fillStyle = '#141c1be8'
+  c.strokeStyle = m.open ? '#8ea09c' : m.color
+  c.lineWidth = 1.8
+  c.fill()
+  c.stroke()
+  c.scale(0.58, 0.58)
+  c.translate(-12, -12)
+  c.strokeStyle = m.open ? '#8ea09c' : m.color
+  c.lineWidth = 2.2
+  c.lineJoin = c.lineCap = 'round'
+  c.stroke(iconPath('sun'))
+  if (m.open) {
+    c.beginPath()
+    c.moveTo(4, 20)
+    c.lineTo(20, 4)
+    c.strokeStyle = '#ff8578'
+    c.lineWidth = 2.4
+    c.stroke()
+  }
   c.restore()
 }
 function drawPiece(
@@ -611,6 +720,7 @@ export function render(
   c.clip()
   gridLines(c, width, height, grid, z)
   const gm = s.gm && !s.preview
+  const layer: Layer = gm ? over.layer || 'play' : 'play'
   const { step, cols } = maskSize(s.board)
   const mask = over.live.mask || s.mask
   const edges = (over.live.mask ? over.live.edges : s.edges) || ''
@@ -625,8 +735,21 @@ export function render(
     c.drawImage(layer, 0, 0, layer.width * step / 3, layer.height * step / 3)
     c.restore()
   }
-  if (gm) shade()
-  else if (scene.glows?.length) {
+  const marks = effectiveMarks(scene.marks, over)
+  // Always render active light glows as composite scene lighting, decoupled from light handles.
+  if (gm) {
+    c.save()
+    for (const m of marks) {
+      if (m.kind !== 'light' || m.open) continue
+      const [a, b = a] = m.points
+      const r = distance(a, b)
+      if (!r) continue
+      c.globalAlpha = m.opacity ?? 1
+      drawGlow(c, a, r, m.color, m.beam)
+    }
+    c.restore()
+    shade()
+  } else if (scene.glows?.length) {
     c.save()
     for (const light of scene.glows) {
       c.globalAlpha = light.opacity
@@ -634,21 +757,9 @@ export function render(
     }
     c.restore()
   }
-  const marks = effectiveMarks(scene.marks, over)
-  for (const m of marks)
-    if (m.id !== over.editing?.id && (!fogs.includes(m.kind) || gm)) drawMark(c, m, z)
-  if (gm && over.draft?.kind === 'wall') {
-    c.save()
-    c.strokeStyle = '#182623'
-    c.lineWidth = 1.5 / z
-    over.draft.points.slice(0, -1).forEach((p, i) => {
-      c.beginPath()
-      c.arc(p.x, p.y, (i ? 3.5 : 6) / z, 0, Math.PI * 2)
-      c.fillStyle = i ? '#fff' : '#79dfbf'
-      c.fill()
-      c.stroke()
-    })
-    c.restore()
+  for (const m of marks) {
+    if (m.id === over.editing?.id || privileged(m)) continue
+    drawMark(c, m, z)
   }
   for (const m of marks)
     if (m.template && m.text) caption(c, markFrame(m, z).center, m.text, z, m.color)
@@ -693,11 +804,35 @@ export function render(
     c.restore()
     shade()
   }
+  // Authoring layers: only render editing overlays belonging to the active layer.
+  if (gm && layer === 'fog') {
+    for (const m of marks) if (fogs.includes(m.kind)) drawMark(c, m, z)
+  } else if (gm && layer === 'wall') {
+    for (const m of marks) if (walls.includes(m.kind)) drawMark(c, m, z)
+    if (over.draft?.kind === 'wall') {
+      c.save()
+      c.strokeStyle = '#182623'
+      c.lineWidth = 1.5 / z
+      over.draft.points.slice(0, -1).forEach((p, i) => {
+        c.beginPath()
+        c.arc(p.x, p.y, (i ? 3.5 : 6) / z, 0, Math.PI * 2)
+        c.fillStyle = i ? '#fff' : '#79dfbf'
+        c.fill()
+        c.stroke()
+      })
+      c.restore()
+    }
+  } else if (gm && layer === 'light') {
+    for (const m of marks) if (m.kind === 'light') drawLightControl(c, m, z)
+  }
+  // Interactive door controls on the play layer (all doors for GM, visible doors for players if allowed).
+  for (const door of interactiveDoors(s, layer))
+    drawDoorControl(c, door, z, over.hoverDoor === door.id)
   if (over.destination) {
     c.save()
     c.beginPath()
     c.setLineDash([4 / z, 3 / z])
-    c.strokeStyle = '#88f7dd'
+    c.strokeStyle = over.blocked ? '#ff7373' : '#88f7dd'
     c.lineWidth = 2 / z
     c.arc(over.destination.x, over.destination.y, grid.size * 0.42, 0, Math.PI * 2)
     c.stroke()

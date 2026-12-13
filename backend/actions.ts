@@ -24,6 +24,7 @@ import {
   type Weather,
 } from '../src/model.ts'
 import { sight } from './sight.ts'
+import { doorMidpoint, pathBlocked, wallColliders, waypointsBlocked } from '../src/collision.ts'
 
 export function requireThat(ok: unknown, code = 'INVALID_PARAMS', message = '参数无效'): asserts ok {
   if (!ok) throw Object.assign(new Error(message), { code })
@@ -318,6 +319,7 @@ export function edit(
   gm: boolean,
   input: any,
   busy: (id: string) => boolean,
+  paths?: Map<string, Point[]>,
 ) {
   const { op } = input
   if (op === 'walls') {
@@ -367,8 +369,20 @@ export function edit(
     })
     return many ? ids : ids[0]
   }
+  if (op === 'toggleDoor') {
+    allow(gm || scene.allowPlayerDoors === true)
+    const m = scene.marks.find((x) => x.id === input.id)
+    requireThat(m && m.kind === 'door', 'NOT_FOUND', '门不存在')
+    if (!gm) allow(m.points.length >= 2 && view.onWall(m.points[0], m.points[1], doorMidpoint(m.points)))
+    if (input.version !== undefined) fresh(m.version === input.version)
+    m.open = !m.open
+    m.version++
+    return m.id
+  }
   if (op === 'batch') {
     requireThat(Array.isArray(input.items) && input.items.length && input.items.length <= 150)
+    const colliders = wallColliders(scene.marks)
+    const bypassWalls = gm && input.bypassWalls === true
     for (const item of input.items) {
       const p = editable(item.id)
       fresh(p.version === item.version)
@@ -386,6 +400,10 @@ export function edit(
           x: clamp(p.x + scene.grid.size, 0, board.width),
           version: 1,
         }
+        if (!bypassWalls && colliders.length && pathBlocked(p, copy, colliders)) {
+          copy.x = p.x
+          copy.y = p.y
+        }
         if (!gm) {
           copy.shareVision = false
           copy.modifier = 0
@@ -396,6 +414,18 @@ export function edit(
         scene.pieces.push(copy)
       } else {
         const next = changePiece(p, item.patch, gm, board)
+        if ('x' in item.patch || 'y' in item.patch) {
+          const path = item.path === undefined ? [] : item.path
+          requireThat(Array.isArray(path) && path.length <= 128)
+          const via = path.map((pt: Point) => point(pt, board))
+          const skip = gm && item.bypassSegments !== undefined ? item.bypassSegments : []
+          requireThat(Array.isArray(skip) && skip.length <= via.length + 1 &&
+            skip.every(i => Number.isInteger(i) && i >= 0 && i <= via.length))
+          if (!bypassWalls) requireThat(!waypointsBlocked([p, ...via, next], colliders, new Set(skip)),
+            'BLOCKED_BY_WALL', '路径被墙体阻挡')
+          const previous = paths?.get(p.id)
+          paths?.set(p.id, previous ? [...previous, { x: p.x, y: p.y }, ...via] : via)
+        }
         allow(gm || view.visible(next) || (p.shareVision && p.sight > 0))
         Object.assign(p, next)
       }
@@ -431,6 +461,9 @@ export function edit(
     } else if ('dynamic' in input && 'dark' in input) scene.fogEnabled = true
     if ('dynamic' in input) scene.dynamic = !!input.dynamic
     if ('dark' in input) scene.dark = !!input.dark
+  } else if (op === 'doorPolicy') {
+    requireThat(typeof input.allowPlayerDoors === 'boolean')
+    scene.allowPlayerDoors = input.allowPlayerDoors
   } else if (op === 'weather') scene.weather = weather(input.weather, scene.weather, !!input.reseed)
   else if (op === 'reset') scene.memory = ''
   else if (op === 'timer') scene.timer = input.ms === 0 ? 0 : Date.now() + num(input.ms, 1000, 86400000)

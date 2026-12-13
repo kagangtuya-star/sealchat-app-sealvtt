@@ -220,9 +220,26 @@ try {
   assert(!occluded.scene.marks.length)
   await edit(await token('p3'), { name: 'secret-location', label: 'do-not-disclose' })
   assert(!JSON.stringify(await player('read')).includes('secret-location'))
+  const wallRev = (await player('read')).revision
+  const blockedDrag = []
+  const offBlocked = gm.stream.on('vtt', f => { if (f.moving?.length) blockedDrag.push(...f.moving) })
+  await player('lock', { items: [{ id: 'p0' }], gesture: 'wall-drag' })
+  await player.stream.send('vtt', {
+    board: 'Ruin', revision: wallRev, op: 'drag', gesture: 'wall-drag',
+    items: [{ id: 'p0', x: 820, y: 480 }],
+  })
+  await host.runtime.scheduler.flush()
+  offBlocked()
+  assert.ok(blockedDrag.length > 0 && blockedDrag[0].point.x < 750)
+  await player('release', { items: [{ id: 'p0' }], gesture: 'wall-drag' })
   const door = (await gm('read')).scene.marks[0]
-  await gm('draw', { id: door.id, version: door.version, mark: { ...door, open: true } })
+  assert.equal((await player('read')).scene.doors, undefined)
+  await assert.rejects(player('toggleDoor', { id: door.id, version: door.version }), denied)
+  await gm('doorPolicy', { allowPlayerDoors: true })
+  assert.deepEqual((await player('read')).scene.doors?.map(d => d.id), [door.id])
+  await player('toggleDoor', { id: door.id, version: door.version })
   assert((await player('read')).scene.pieces.some((p) => p.id === 'p3'))
+  await gm('doorPolicy', { allowPlayerDoors: false })
   await draw('fog', 800, 0, 1600, 1024)
   assert(!(await player('read')).scene.pieces.some((p) => p.id === 'p3'))
   await gm('clearFog')
@@ -234,6 +251,29 @@ try {
   await draw('light', 620, 480, 800, 480)
   assert((await player('read')).scene.pieces.length > 0)
   await gm('lighting', { dynamic: false, dark: false })
+  const origin = await token('p0')
+  const cross = async path => player('batch', { items: [
+    { id: 'p0', version: (await token('p0')).version, patch: { x: 820, y: 480 }, path },
+  ] })
+  await cross()
+  await gm('toggleDoor', { id: door.id })
+  const blocked = { code: 'APP_ERROR', message: '路径被墙体阻挡' }
+  await assert.rejects(player('undo'), blocked)
+  assert.equal((await token('p0')).x, 820)
+  await gm('toggleDoor', { id: door.id })
+  await player('undo')
+  await gm('toggleDoor', { id: door.id })
+  await assert.rejects(player('redo'), blocked)
+  await gm('toggleDoor', { id: door.id })
+  await player('redo')
+  await player('undo')
+  const obstacle = await draw('wall', 750, 200, 750, 800)
+  await cross([{ x: origin.x, y: 100 }, { x: 820, y: 100 }])
+  await player('undo')
+  await player('redo')
+  await player('undo')
+  assert.equal((await token('p0')).x, origin.x)
+  await gm('draw', { id: obstacle.id, version: 1, remove: true })
   await draw('fog', 800, 0, 1600, 1024)
   const line = { kind: 'line', width: 2, color: '#eeeeee', rotation: 90,
     points: [{ x: 750, y: 300 }, { x: 750, y: 500 }] }

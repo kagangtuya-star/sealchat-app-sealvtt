@@ -1,4 +1,5 @@
 import { breakIntersections, computeViewport, type Segment } from '../src/legacy/helpers/visibility.ts'
+import { blocksMovement, blocksSight, doorMidpoint } from '../src/collision.ts'
 import {
   contains,
   distance,
@@ -8,6 +9,8 @@ import {
   privileged,
   visibleMark,
   type Board,
+  type Collider,
+  type DoorView,
   type Point,
   type Scene,
 } from '../src/model.ts'
@@ -19,7 +22,7 @@ export function sight(scene: Scene, board: Board) {
   const dynamic = enabled && scene.dynamic
   const fog = enabled ? scene.marks.filter((m) => fogs.includes(m.kind) && !m.open) : []
   const segments: Segment[] = scene.marks
-    .filter((m) => ['wall', 'door', 'window'].includes(m.kind) && !m.open)
+    .filter(blocksSight)
     .map(({ points: [a, b] }) => [
       [a.x, a.y],
       [b.x, b.y],
@@ -71,9 +74,17 @@ export function sight(scene: Scene, board: Board) {
     return dim.some((f) => f(p)) ? 3 : 1
   }
   const visible = (p: Point) => visibility(p) >= 2
+  function onWall(a: Point, b: Point, p: Point) {
+    const v = visibility(p)
+    if (v !== 1) return v >= 2
+    // A closed edge may lie just outside the visibility polygon. Never offset through manual fog.
+    const len = distance(a, b) || 1
+    const nx = (a.y - b.y) / len * 0.001, ny = (b.x - a.x) / len * 0.001
+    return visible({ x: p.x + nx, y: p.y + ny }) || visible({ x: p.x - nx, y: p.y - ny })
+  }
   const pieces = exposed.filter(visible).map((t) => ({ ...t, bars: t.bars.filter((b) => !b.private) }))
   const ids = new Set(pieces.map((p) => p.id))
-  return { visible, ids, pieces, visibility, masked: dynamic || fog.length > 0 }
+  return { visible, ids, pieces, visibility, onWall, masked: dynamic || fog.length > 0 }
 }
 
 export function lightingFrame(scene: Scene, board: Board, tracking?: { mask: string; poses: Map<string, Point> }) {
@@ -164,6 +175,36 @@ export function explore(scene: Scene, board: Board, update: boolean) {
     b.known = known
     b.lastPublic = turn
   }
+  const doors: DoorView[] = [], colliders: Collider[] = []
+  const { step } = maskSize(board)
+  for (const m of scene.marks) {
+    const [a, b] = m.points
+    if (!b) continue
+    if (scene.allowPlayerDoors && m.kind === 'door') {
+      const center = doorMidpoint(m.points)
+      if (view.onWall(a, b, center)) doors.push({ id: m.id, version: m.version, center, open: m.open })
+    }
+    if (!blocksMovement(m)) continue
+    if (!view.masked) {
+      colliders.push([a.x, a.y, b.x, b.y])
+      continue
+    }
+    // Send only contiguous visible samples at the refined mask resolution.
+    const count = Math.max(2, Math.ceil(distance(a, b) * 3 / step))
+    let start: Point | undefined, end: Point | undefined
+    for (let i = 0; i <= count; i++) {
+      const p = { x: a.x + (b.x - a.x) * (i / count), y: a.y + (b.y - a.y) * (i / count) }
+      const seen = view.onWall(a, b, p)
+      if (seen) {
+        start ??= p
+        end = p
+      }
+      if (!seen || i === count) {
+        if (start && end && start !== end) colliders.push([start.x, start.y, end.x, end.y])
+        start = end = undefined
+      }
+    }
+  }
   const player: Scene = {
     ...scene,
     // Project only the visible glow, never the editable light or its handles.
@@ -171,6 +212,8 @@ export function explore(scene: Scene, board: Board, update: boolean) {
       .map(({ points: [a, b], color, opacity, beam }) => ({
         x: a.x, y: a.y, radius: distance(a, b), color, opacity: opacity ?? 1, ...(beam ? { beam } : {}),
       })),
+    ...(doors.length ? { doors } : {}),
+    ...(colliders.length ? { colliders } : {}),
     memory: '',
     pieces: view.pieces,
     marks: scene.marks.filter((m) => !privileged(m) && visibleMark(m, view.visible)),

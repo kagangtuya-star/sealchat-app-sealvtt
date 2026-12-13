@@ -1,11 +1,12 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type Ref } from 'vue'
 import type { connection } from './connection'
 import type { Numbering, Placement } from './deployment'
-import { effectiveMarks, hitDrawing, pieceLayout, render, snap, type Overlay } from './render'
+import { doorAt, effectiveMarks, hitDrawing, layerOf, pieceLayout, render, snap, type Overlay } from './render'
 import { corners, markHandle, transformMark } from './markGeometry'
+import { appendWaypoint, pathBlocked, resolveMove, wallColliders, type Waypoint } from './collision'
 import { wallCapacity } from './geometry'
 import {
-  clamp, defaultMoveSpeed, defaultWeather, distance, hits, isText, privileged, fogs, walls, type Mark, type Piece, type Point,
+  clamp, defaultMoveSpeed, defaultWeather, distance, hits, isText, privileged, fogs, walls, type Collider, type Mark, type Piece, type Point,
 } from './model'
 import shortcuts from './legacy/shortcuts'
 
@@ -16,9 +17,9 @@ export const tools = [
   ['measure', 'ruler', '测距 · M'],
   ['cone', 'shapes', '范围模板 · A'],
   ['ping', 'map-pin', '指示 · Q'],
-  ['fog', 'cloud-fog', '迷雾 · F'],
-  ['wall', 'wall-brick', '墙体与门窗'],
-  ['light', 'sun', '光照'],
+  ['fog', 'cloud-fog', '迷雾层 · F'],
+  ['wall', 'wall-brick', '墙体层 · 墙体与门窗'],
+  ['light', 'sun', '光照层 · 光源'],
   ['weather', 'cloud-rain', '天气'],
   ['grid', 'grid-3x3', '地图设置 · 网格与移动速度'],
 ]
@@ -95,12 +96,15 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   const gm = computed(() => !!state.value?.gm && !state.value.preview)
   const cam = reactive({ x: 0, y: 0, z: 1 })
   const over = reactive<Overlay>({
+    layer: 'play',
     selected: [],
     pending: [],
     drag: {},
     measure: [],
     live: { moving: [], signals: [] },
     hover: '',
+    hoverDoor: undefined,
+    blocked: false,
     cursors: true,
   })
   const tool = ref('select'),
@@ -125,6 +129,11 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   const marks = computed(() => effectiveMarks(state.value?.scene.marks || [], over))
   const selectedMark = computed(() => over.editing || (over.selectedMark?.startsWith('~')
     ? undefined : marks.value.find(m => m.id === over.selectedMark)))
+  watch([tool, gm], () => {
+    over.layer = gm.value ? layerOf(tool.value) : 'play'
+    over.hoverDoor = undefined
+    if (over.layer !== 'play') over.hover = ''
+  })
   watch(() => mode.value === 'select' && !!state.value?.canEdit && !state.value.preview &&
     selected.value.length === 1 && (gm.value || !selected.value[0].locked), v => over.handles = v)
   watch(() => menu.value && !menu.value.form && menu.value.tokens.length === 1 ? menu.value.tokens[0].id : undefined,
@@ -264,16 +273,22 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   }
   let gesture: any,
     space = false,
+    alt = false,
     clipboard: string[] = [],
     pinch = 0,
     poly: Point[] = [],
     trail: Point[] = []
   const pointers = new Map<number, Point>()
   let travelFrame = 0
+  function activeColliders(): Collider[] {
+    if (!state.value) return []
+    return gm.value ? wallColliders(state.value.scene.marks) : state.value.scene.colliders || []
+  }
   function cancel() {
     cancelAnimationFrame(travelFrame)
     travelFrame = 0
     over.destination = undefined
+    over.blocked = false
     clearTimeout(long)
     if (gesture?.items) release(gesture)
     gesture = null
@@ -438,7 +453,9 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (poly.length) return finish()
     if (mode.value === 'select') {
       const client = { x: e.clientX, y: e.clientY }
-      const hit = tokenHit(world(client))
+      const pt = world(client)
+      if (doorAt(state.value, over.layer || 'play', pt, cam.z)) return
+      const hit = tokenHit(pt)
       if (hit) return quick(client, hit, true)
     }
   }
@@ -491,6 +508,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   }
   function down(e: PointerEvent) {
     if (!state.value || gesture?.arriving) return
+    alt = e.altKey
     const editing = !!over.editing
     finishCaption()
     finishText()
@@ -540,6 +558,14 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (tool.value === 'cone' && mode.value !== 'moveMark') over.selectedMark = undefined
     if (mode.value === 'select') {
       const corner = handleAt(world(client))
+      if (!corner) {
+        const door = doorAt(state.value, over.layer || 'play', world(client), cam.z)
+        if (door) {
+          over.selectedMark = undefined
+          void update({ op: 'toggleDoor', id: door.id, version: door.version })
+          return
+        }
+      }
       const hit = tokenHit(world(client))
       const t = corner ? selected.value[0] : hit?.t
       over.selectedMark = undefined
@@ -562,7 +588,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
           }, 480)
         if (!gm.value && selected.value.some((t) => t.locked)) return
         const items = selected.value.map(({ id, x, y, version }) => ({ id, x, y, version }))
-        const g = (gesture = { ...start, items, corner, size: t.size, kind: 'token', id: `${Date.now()}:${e.pointerId}`, lock: Promise.resolve(false) } as any)
+        const paths = items.map(({ x, y }) => [{ x, y }])
+        const g = (gesture = { ...start, items, paths, freeMove: false, corner, size: t.size, kind: 'token', id: `${Date.now()}:${e.pointerId}`, lock: Promise.resolve(false) } as any)
         g.lock = call({ op: 'lock', items, gesture: g.id })
           .then(() => {
             g.ready = true
@@ -649,6 +676,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   }
   function move(e: PointerEvent) {
     if (!state.value) return
+    alt = e.altKey
     const client = { x: e.clientX, y: e.clientY }
     if (pointers.has(e.pointerId)) pointers.set(e.pointerId, client)
     if (pointers.size > 1) {
@@ -662,12 +690,27 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       p = position(e)
     if (g?.arriving) return
     if (!g) {
-      const handle = handleAt(world(client))
+      const wp = world(client)
+      const handle = handleAt(wp)
       const m = selectedMark.value
-      const index = m ? markHandle(m, world(client), cam.z) : -1
+      const index = m ? markHandle(m, wp, cam.z) : -1
       const corner = handle || corners[index]
-      canvas.value!.style.cursor = index === 4 ? 'grab' : corner ? (corner.x === corner.y ? 'nwse-resize' : 'nesw-resize') : ''
-      over.hover = tokenHit(world(client))?.t.id || ''
+      const door =
+        mode.value === 'select' && state.value.canEdit && !state.value.preview && !corner
+          ? doorAt(state.value, over.layer || 'play', wp, cam.z)
+          : undefined
+      over.hoverDoor = door?.id
+      canvas.value!.style.cursor =
+        index === 4
+          ? 'grab'
+          : corner
+            ? corner.x === corner.y
+              ? 'nwse-resize'
+              : 'nesw-resize'
+            : door
+              ? 'pointer'
+              : ''
+      over.hover = !door && over.layer === 'play' && mode.value === 'select' ? tokenHit(wp)?.t.id || '' : ''
       if (poly.length && over.draft) over.draft.points = [...poly, p]
       if (over.cursors && (!gm.value || !state.value.mask)) signal('cursor', p)
       return
@@ -710,6 +753,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (g.kind === 'token' && g.moved) {
       const ref = g.items[0]
       let items
+      const bypass = gm.value && alt
       if (g.corner) {
         const { x, y } = g.corner
         const unit = grid.value.size * 0.92
@@ -717,11 +761,17 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
         const free = clamp(g.size + delta, 0.25, 20)
         const size = e.shiftKey ? clamp(Math.round(free * 2) / 2, 0.5, 20) : +free.toFixed(2)
         const shift = (size - g.size) * unit / 2
-        over.drag[ref.id] = { ...bounded({ x: ref.x + x * shift, y: ref.y + y * shift }), size }
+        const raw = bounded({ x: ref.x + x * shift, y: ref.y + y * shift })
+        const colliders = bypass ? [] : activeColliders()
+        const from = over.drag[ref.id] || ref
+        const pos = colliders.length ? resolveMove(from, raw, colliders, state.value.board, false).point : raw
+        appendWaypoint(g.paths[0], pos, colliders, bypass)
+        over.drag[ref.id] = { ...pos, size }
         items = [{ id: ref.id, ...over.drag[ref.id] }]
       } else {
         const target = { x: ref.x + dx, y: ref.y + dy }
-        const anchor = e.ctrlKey || e.metaKey ? target : snap(target, grid.value)
+        g.freeMove = e.ctrlKey || e.metaKey
+        const anchor = g.freeMove ? target : snap(target, grid.value)
         over.destination = bounded(anchor)
         g.targets = g.items.map((t: Piece) => bounded({ x: t.x + anchor.x - ref.x, y: t.y + anchor.y - ref.y }))
         if (!travelFrame) {
@@ -733,7 +783,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       if (performance.now() - lastDrag > 32) {
         lastDrag = performance.now()
         void g.lock.then((ok: boolean) => {
-          if (ok && gesture === g) api.send({ op: 'drag', items, gesture: g.id })
+          if (ok && gesture === g) api.send({ op: 'drag', items, gesture: g.id, ...(bypass ? { bypassWalls: true } : {}) })
         })
       }
       return
@@ -754,19 +804,31 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (!g?.targets || !state.value) return
     const step = Math.max(0, now - g.last) / 1000 * grid.value.size * (grid.value.moveSpeed ?? defaultMoveSpeed)
     g.last = now
+    const bypass = gm.value && alt
+    const colliders = bypass ? [] : activeColliders()
     let arrived = true
+    let anyBlocked = false
     const items = g.items.map((t: Piece, i: number) => {
       const from = over.drag[t.id] || t, to = g.targets[i]
       const d = distance(from, to)
       const k = d > step ? step / d : 1
-      if (k < 1) arrived = false
-      const point = k === 1 ? to : { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k }
+      const desired = k === 1 ? to : { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k }
+      const res = colliders.length
+        ? resolveMove(from, desired, colliders, state.value!.board, true)
+        : { point: desired, blocked: false, steps: [desired] }
+      const point = res.point
+      if (res.blocked) anyBlocked = true
+      const moved = distance(from, point)
+      if (!res.blocked && k < 1) arrived = false
+      else if (res.blocked && moved >= 0.25 && distance(point, to) > 0.5) arrived = false
+      for (const s of res.steps) appendWaypoint(g.paths[i], s, colliders, bypass)
       over.drag[t.id] = point
       return { id: t.id, ...point }
     })
+    over.blocked = anyBlocked
     if (g.ready && now - lastDrag >= (arrived && g.settled ? 500 : 32)) {
       lastDrag = now
-      api.send({ op: 'drag', items, gesture: g.id })
+      api.send({ op: 'drag', items, gesture: g.id, ...(bypass ? { bypassWalls: true } : {}) })
       g.settled = arrived
     }
     if (arrived && g.arriving) void commitMove(g)
@@ -775,8 +837,25 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   async function commitMove(g: any) {
     g.arriving = true
     over.destination = undefined
+    over.blocked = false
     api.cancelDrag()
-    const items = g.items.map((t: Piece) => ({ id: t.id, version: t.version, patch: over.drag[t.id] }))
+    const colliders = gm.value && alt ? [] : activeColliders()
+    const items = g.items.map((t: Piece, i: number) => {
+      const raw = over.drag[t.id]
+      let patch = raw
+      if (raw && !g.corner && colliders.length && grid.value.snap && !g.freeMove) {
+        const snapped = bounded(snap(raw, grid.value))
+        if (distance(raw, snapped) > 0.5 && !pathBlocked(raw, snapped, colliders)) {
+          patch = snapped
+          appendWaypoint(g.paths[i], snapped, colliders)
+        }
+      }
+      const route: Waypoint[] = g.paths[i]
+      const path = route.slice(1, -1).map(({ x, y }) => ({ x, y }))
+      const bypassSegments = route.slice(1).flatMap((p, index) => p.bypass ? [index] : [])
+      return { id: t.id, version: t.version, patch, ...(path.length ? { path } : {}),
+        ...(bypassSegments.length ? { bypassSegments } : {}) }
+    })
     if (await g.lock && gesture === g) {
       const res = await update({ op: 'batch', items, gesture: g.id })
       if (!res) release(g)
@@ -833,6 +912,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     over.box = undefined
   }
   function key(e: KeyboardEvent) {
+    if (e.key === 'Alt') alt = true
     if (
       !state.value ||
       e.target instanceof HTMLInputElement ||
@@ -932,6 +1012,11 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   }
   const keyUp = (e: KeyboardEvent) => {
     if (e.key === ' ') space = false
+    if (e.key === 'Alt') alt = false
+  }
+  const blur = () => {
+    space = false
+    alt = false
   }
   const resize = () => {
     fit()
@@ -1001,12 +1086,14 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     observer.observe(canvas.value!)
     window.addEventListener('keydown', key)
     window.addEventListener('keyup', keyUp)
+    window.addEventListener('blur', blur)
   })
   onBeforeUnmount(() => {
     cancelAnimationFrame(travelFrame)
     observer.disconnect()
     window.removeEventListener('keydown', key)
     window.removeEventListener('keyup', keyUp)
+    window.removeEventListener('blur', blur)
     cancelAnimationFrame(frame)
     cancelAnimationFrame(animation)
     clearTimeout(localTimer)
