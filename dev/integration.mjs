@@ -15,13 +15,19 @@ try {
   const sessions = [...host.runtime.clients]
   const rpc = (vc) => {
     const { client } = vc.openApp(instance)
-    const call = (op, params = {}) => client.backend.call('vtt', { op, board: 'Ruin', ...params })
+    const call = (op, params = {}) => client.backend.call('vtt', { op, board: 'Dungeon', ...params })
     call.stream = client.realtime
     return call
   }
   const [gm, player, other] = sessions.map(rpc)
-  assert.equal((await gm('read')).board.id, 'Grass')
-  await gm('switch', { id: 'Ruin' })
+  const dungeon = await gm('read')
+  assert.equal(dungeon.board.id, 'Dungeon')
+  assert.equal(dungeon.scene.pieces.length, 6)
+  assert.equal((await player('read')).scene.pieces.length, 5)
+  // The scenarios below build their own walls and lighting on an open board.
+  await gm('lighting', { fogEnabled: false, dark: false })
+  for (const { id, version } of dungeon.scene.marks) await gm('draw', { id, version, remove: true })
+  await gm('switch', { id: 'Dungeon' })
   const players = [gm, player]
   for (let i = 2; i < 12; i++) players.push(rpc(channel.connect({ userId: `user${i}`, role: 'member' })))
   const edit = (p, patch) => gm('batch', { items: [{ id: p.id, version: p.version, patch }] })
@@ -49,8 +55,8 @@ try {
   assert.equal(promoted.gm, true)
   assert.equal(promoted.libraryManager, false)
   assert.equal((await side('read')).gm, false)
-  await assert.rejects(player('template', { id: 'Ruin' }), denied)
-  await player('switch', { id: 'Ruin' })
+  await assert.rejects(player('template', { id: 'Dungeon' }), denied)
+  await player('switch', { id: 'Dungeon' })
   world.setChannelManager('bob', 'C1', false)
   world.setRole('bob', 'admin')
   await host.runtime.scheduler.flush()
@@ -183,7 +189,7 @@ try {
   await gm('lock', hidden)
   await assert.rejects(gm('release', { ...hidden, gesture: 'previous' }), { code: 'REVISION_CONFLICT' })
   await assert.rejects(gm('batch', { ...hidden, gesture: 'previous' }), { code: 'REVISION_CONFLICT' })
-  assert(await gm.stream.send('vtt', { board: 'Ruin', revision: (await gm('read')).revision,
+  assert(await gm.stream.send('vtt', { board: 'Dungeon', revision: (await gm('read')).revision,
     op: 'drag', gesture: hidden.gesture, items: [{ id: 'p4', x: 321, y: 432, size: 1.75 }] }))
   await host.runtime.scheduler.flush()
   assert.equal(privateMoves[0]?.moving[0]?.id, 'p4')
@@ -197,7 +203,7 @@ try {
   const movingEye = { gesture: 'moving-eye', items: [{ id: 'p0', version: (await token('p0')).version }] }
   const lightFrames = []
   const offLight = player.stream.on('vtt', frame => { if (frame.lighting) lightFrames.push(frame) })
-  const frame = { board: 'Ruin', revision: beforeDrag.revision, op: 'drag', gesture: movingEye.gesture,
+  const frame = { board: 'Dungeon', revision: beforeDrag.revision, op: 'drag', gesture: movingEye.gesture,
     items: [{ id: 'p0', x: 780, y: 530 }] }
   await gm('lock', movingEye)
   const fallback = sessions[0].openApp(instance).client
@@ -225,7 +231,7 @@ try {
   const offBlocked = gm.stream.on('vtt', f => { if (f.moving?.length) blockedDrag.push(...f.moving) })
   await player('lock', { items: [{ id: 'p0' }], gesture: 'wall-drag' })
   await player.stream.send('vtt', {
-    board: 'Ruin', revision: wallRev, op: 'drag', gesture: 'wall-drag',
+    board: 'Dungeon', revision: wallRev, op: 'drag', gesture: 'wall-drag',
     items: [{ id: 'p0', x: 820, y: 480 }],
   })
   await host.runtime.scheduler.flush()
@@ -352,7 +358,7 @@ try {
   const hears = []
   const offHear = player.stream.on('vtt', (f) => f.signal?.kind === 'thunder' && hears.push(f.signal))
   const revision = (await gm('read')).revision
-  const strike = (c, seed) => c.stream.send('vtt', { op: 'signal', kind: 'thunder', board: 'Ruin', x: 800, y: 512, seed, revision })
+  const strike = (c, seed) => c.stream.send('vtt', { op: 'signal', kind: 'thunder', board: 'Dungeon', x: 800, y: 512, seed, revision })
   // Only the GM may strike, and only with a valid seed.
   assert(await strike(gm, 4242))
   await strike(player, 77).catch(() => {})
@@ -382,7 +388,7 @@ try {
   assert.equal((await gm('read')).catalog.maps.find(m => m.id === imported.id).thumbUrl, updatedThumb)
   assert.deepEqual(exported.walls, chain.items)
   assert.equal(exported.board.grid.size, 32)
-  assert.equal((await gm('read')).board.id, 'Ruin')
+  assert.equal((await gm('read')).board.id, 'Dungeon')
   await gm('deleteMap', imported)
   const material = await player('asset', {
     name: 'test',
@@ -396,14 +402,14 @@ try {
   const library = (who, library, action, ids, more = {}) => who('library', { library, action, ids, ...more })
   const maps = async () => (await gm('read')).catalog.maps
   const pieces = async () => (await gm('read')).catalog.assets
-  const copied = await library(gm, 'maps', 'copy', ['Ruin', 'Grass'])
+  const copied = await library(gm, 'maps', 'copy', ['Dungeon', 'Grass'])
   assert.equal(copied.created.length, 2)
   let list = await maps()
-  const ruinCopy = list.find((m) => m.id === copied.created[0])
-  assert.deepEqual([ruinCopy.source, ruinCopy.name, ruinCopy.folder, ruinCopy.url], ['Ruin', '潮汐遗迹 副本', '我的地图', ''])
-  assert.equal(list.indexOf(ruinCopy), list.findIndex((m) => m.id === 'Ruin') + 1)
-  assert.equal((await library(gm, 'maps', 'copy', ['Ruin'])).done.length, 1)
-  assert((await maps()).some((m) => m.name === '潮汐遗迹 副本 2'))
+  const dungeonCopy = list.find((m) => m.id === copied.created[0])
+  assert.deepEqual([dungeonCopy.source, dungeonCopy.name, dungeonCopy.folder, dungeonCopy.url], ['Dungeon', '星陨地宫 副本', '我的地图', ''])
+  assert.equal(list.indexOf(dungeonCopy), list.findIndex((m) => m.id === 'Dungeon') + 1)
+  assert.equal((await library(gm, 'maps', 'copy', ['Dungeon'])).done.length, 1)
+  assert((await maps()).some((m) => m.name === '星陨地宫 副本 2'))
   await assert.rejects(library(player, 'maps', 'delete', copied.created), denied)
   const names = { [copied.created[0]]: '遗迹 A', [copied.created[1]]: '草原 B' }
   assert.deepEqual((await library(gm, 'maps', 'rename', copied.created, { names })).done, copied.created)
@@ -444,7 +450,7 @@ try {
   assert.equal((await gm('read')).scene.pieces.length, before + 2)
   await player('undo')
   assert.equal((await gm('read')).scene.pieces.length, before)
-  assert.equal((await other('read')).scene.pieces.length, 0)
+  assert.equal((await other('read')).scene.pieces.length, 5)
   await gm('switch', { id: 'Stone' })
   assert.equal((await player('read')).board.id, 'Stone')
   const preset = async (who, data) => who('tokenPreset', { catalogRevision: (await who('read')).catalogRevision, ...data })
@@ -494,8 +500,8 @@ try {
   assert(afterCopy.assets.some(a => a.folderId === copiedTree.id && a.source === 'Wizard' && a.id !== saved))
   assert.deepEqual(afterCopy.tokenFolders.find(f => f.id === copiedTree.id).preset, { lit: false })
   console.log('Token templates, folder inheritance, snapshots, permissions and vision passed')
-  assert.equal((await other('read')).board.id, 'Grass')
-  await gm('switch', { id: 'Ruin' })
+  assert.equal((await other('read')).board.id, 'Dungeon')
+  await gm('switch', { id: 'Dungeon' })
   sessions[1].disconnect()
   sessions[1].reconnect()
   const restored = await player('read')
@@ -527,7 +533,7 @@ try {
   other.stream.on('vtt', f => leaks.push(f))
   await Promise.all(players.map((c, i) => c('lock', { gesture: `g${i}`, items: [{ id: tokens[i].id }] })))
   const previews = await Promise.all(players.map((c, i) => c.stream.send('vtt', {
-    op: 'drag', gesture: `g${i}`, board: 'Ruin', revision: batch[i].revision,
+    op: 'drag', gesture: `g${i}`, board: 'Dungeon', revision: batch[i].revision,
     items: [{ id: tokens[i].id, x: 420 + i * 10, y: 450 }],
   })))
   await host.runtime.scheduler.flush()

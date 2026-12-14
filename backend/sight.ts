@@ -1,7 +1,6 @@
 import { breakIntersections, computeViewport, type Segment } from '../src/legacy/helpers/visibility.ts'
 import { blocksMovement, blocksSight, doorMidpoint } from '../src/collision.ts'
 import {
-  contains,
   distance,
   fogs,
   hits,
@@ -30,13 +29,27 @@ export function sight(scene: Scene, board: Board) {
   const walls = dynamic ? breakIntersections(segments) : []
   function field(p: Point, r: number, orientation = 0, angle = 360) {
     let poly:Point[] | undefined
+    // Mask samples share scanlines. Reuse the polygon crossings for each row.
+    const rows = new Map<number, number[]>()
     return (q: Point) => {
-      const d = distance(p, q)
-      if (!d) return true
-      if (d > r) return false
+      const dx = q.x - p.x, dy = q.y - p.y
+      if (!dx && !dy) return true
+      if (dx * dx + dy * dy > r * r) return false
       if (walls.length) {
         poly ??= computeViewport([p.x, p.y], walls, [0, 0], [board.width, board.height]).map(([x, y]) => ({ x, y }))
-        if (!contains(q, poly)) return false
+        let crossings = rows.get(q.y)
+        if (!crossings) {
+          crossings = []
+          for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+            const a = poly[i], b = poly[j]
+            if ((a.y > q.y) !== (b.y > q.y))
+              crossings.push(((b.x - a.x) * (q.y - a.y)) / (b.y - a.y) + a.x)
+          }
+          if (rows.size < 512) rows.set(q.y, crossings)
+        }
+        let inside = false
+        for (let i = 0; i < crossings.length; i++) if (q.x < crossings[i]) inside = !inside
+        if (!inside) return false
       }
       if (angle >= 360) return true
       const direction = (Math.atan2(q.y - p.y, q.x - p.x) * 180) / Math.PI + 90

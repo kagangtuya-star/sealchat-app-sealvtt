@@ -7,15 +7,15 @@
       "method": "vtt",
       "params": { "op": "read" },
       "capture": { "board": "board.id" },
-      "expectSubset": { "board": { "id": "Grass" } }
+      "expectSubset": { "board": { "id": "Dungeon" }, "scene": { "fogEnabled": true, "dynamic": true, "dark": true } }
     },
     {
-      "name": "GM opens the demo ruin",
+      "name": "GM opens the demo dungeon",
       "client": "alice",
       "action": "backend.call",
       "method": "vtt",
-      "params": { "op": "switch", "id": "Ruin" },
-      "expectEquals": { "id": "Ruin" }
+      "params": { "op": "switch", "id": "Dungeon" },
+      "expectEquals": { "id": "Dungeon" }
     },
     {
       "name": "player cannot copy shared maps",
@@ -41,7 +41,7 @@
       "name": "no raw scene access",
       "client": "bob",
       "action": "storage.get",
-      "key": "scene:C1:Ruin",
+      "key": "scene:C1:Dungeon",
       "expectErrorCode": "CAPABILITY_DENIED"
     },
     {
@@ -49,7 +49,7 @@
       "client": "bob",
       "action": "backend.call",
       "method": "vtt",
-      "params": { "op": "battle", "action": "join", "ids": ["p0"], "board": "Ruin", "gm": true },
+      "params": { "op": "battle", "action": "join", "ids": ["p0"], "board": "Dungeon", "gm": true },
       "expectErrorCode": "PERMISSION_DENIED"
     },
     {
@@ -57,7 +57,7 @@
       "client": "bob",
       "action": "backend.call",
       "method": "vtt",
-      "params": { "op": "lock", "board": "Ruin", "items": [{ "id": "p0" }] },
+      "params": { "op": "lock", "board": "Dungeon", "items": [{ "id": "p0" }] },
       "expectEquals": { "ok": true }
     },
     {
@@ -65,7 +65,7 @@
       "client": "alice",
       "action": "backend.call",
       "method": "vtt",
-      "params": { "op": "lock", "board": "Ruin", "items": [{ "id": "p0" }] },
+      "params": { "op": "lock", "board": "Dungeon", "items": [{ "id": "p0" }] },
       "expectErrorCode": "REVISION_CONFLICT"
     },
     {
@@ -75,7 +75,7 @@
       "method": "vtt",
       "params": {
         "op": "batch",
-        "board": "Ruin",
+        "board": "Dungeon",
         "items": [{ "id": "p0", "version": 1, "patch": { "x": 400, "y": 500 } }]
       },
       "expectEvent": { "client": "alice", "topic": "vtt.changed", "expectSubset": {} }
@@ -87,7 +87,7 @@
       "method": "vtt",
       "params": {
         "op": "batch",
-        "board": "Ruin",
+        "board": "Dungeon",
         "items": [{ "id": "p0", "version": 1, "patch": { "name": "test" } }]
       },
       "expectErrorCode": "REVISION_CONFLICT"
@@ -97,14 +97,14 @@
       "client": "alice",
       "action": "backend.call",
       "method": "vtt",
-      "params": { "op": "battle", "board": "Ruin", "action": "join", "ids": ["p0", "p3"] }
+      "params": { "op": "battle", "board": "Dungeon", "action": "join", "ids": ["p0", "p3"] }
     },
     {
       "name": "roll initiative",
       "client": "alice",
       "action": "backend.call",
       "method": "vtt",
-      "params": { "op": "battle", "board": "Ruin", "action": "roll", "dice": "2d6+2" }
+      "params": { "op": "battle", "board": "Dungeon", "action": "roll", "dice": "2d6+2" }
     },
     {
       "name": "GM sets weather",
@@ -113,7 +113,7 @@
       "method": "vtt",
       "params": {
         "op": "weather",
-        "board": "Ruin",
+        "board": "Dungeon",
         "weather": {
           "on": true,
           "transition": 3,
@@ -142,7 +142,7 @@
       "client": "bob",
       "action": "backend.call",
       "method": "vtt",
-      "params": { "op": "weather", "board": "Ruin", "weather": { "on": false, "layers": [] } },
+      "params": { "op": "weather", "board": "Dungeon", "weather": { "on": false, "layers": [] } },
       "expectErrorCode": "PERMISSION_DENIED"
     },
     {
@@ -152,7 +152,7 @@
       "method": "vtt",
       "params": {
         "op": "weather",
-        "board": "Ruin",
+        "board": "Dungeon",
         "weather": {
           "on": true,
           "transition": 3,
@@ -179,7 +179,7 @@
       "client": "bob",
       "action": "backend.call",
       "method": "vtt",
-      "params": { "op": "spawn", "board": "Ruin", "asset": "Wizard", "x": 200, "y": 400 },
+      "params": { "op": "spawn", "board": "Dungeon", "asset": "Wizard", "x": 200, "y": 400 },
       "expectErrorCode": "REVISION_CONFLICT"
     },
     {
@@ -188,14 +188,14 @@
       "action": "backend.call",
       "method": "vtt",
       "params": { "op": "read" },
-      "expectSubset": { "board": { "id": "Grass" }, "gm": false, "canEdit": false }
+      "expectSubset": { "board": { "id": "Dungeon" }, "gm": false, "canEdit": false }
     },
     {
       "name": "spectator cannot claim a token",
       "client": "carol",
       "action": "backend.call",
       "method": "vtt",
-      "params": { "op": "lock", "board": "Ruin", "items": [{ "id": "p0" }] },
+      "params": { "op": "lock", "board": "Dungeon", "items": [{ "id": "p0" }] },
       "expectErrorCode": "PERMISSION_DENIED"
     },
     {
@@ -203,14 +203,14 @@
       "client": "alice",
       "action": "backend.call",
       "method": "vtt",
-      "params": { "op": "switch", "id": "Ruin" }
+      "params": { "op": "switch", "id": "Dungeon" }
     },
     {
       "name": "advance restored combat",
       "client": "alice",
       "action": "backend.call",
       "method": "vtt",
-      "params": { "op": "battle", "board": "Ruin", "action": "next" }
+      "params": { "op": "battle", "board": "Dungeon", "action": "next" }
     },
     {"name": "notebook starts empty", "client": "alice", "action": "backend.call", "method": "notes", "params": {"op": "pull", "doc": "pl"}, "expectSubset": {"rev": 0, "text": "", "reset": true, "canEdit": true}},
     {"name": "player writes shared page", "client": "bob", "action": "backend.call", "method": "notes", "params": {"op": "push", "doc": "pl", "rev": 0, "edit": ["第一天"], "id": "b1"}, "expectSubset": {"rev": 1, "user": "bob"}, "expectEvent": {"client": "alice", "topic": "vtt.notes", "timeoutMs": 2000, "expectSubset": {"doc": "pl", "rev": 1}}},

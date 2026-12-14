@@ -1,5 +1,5 @@
-import { ruin, url } from './assets'
-import { builtinOf, type Board } from './model'
+import { url } from './assets'
+import type { Board } from './model'
 import { ddDocument, maxWallFile, readWallJSON } from './wallData'
 
 export async function readMapFile(file: File) {
@@ -19,39 +19,22 @@ export async function readMapFile(file: File) {
   return { data, image }
 }
 
-function ruinImage() {
-  return new Promise<HTMLCanvasElement>((resolve, reject) => {
-    const timer = setTimeout(() => reject(Error('遗迹底图加载超时')), 15000)
-    function ready() {
-      const canvas = ruin(ready)
-      if (canvas) {
-        clearTimeout(timer)
-        resolve(canvas)
-      }
-    }
-    ready()
-  })
-}
-
 async function background(board: Board): Promise<Blob> {
-  if (builtinOf(board) !== 'Ruin') {
-    const response = await fetch(url(board))
-    if (!response.ok) throw Error('无法读取地图底图')
-    const blob = await response.blob()
-    const bitmap = await createImageBitmap(blob)
-    if (board.url && bitmap.width === board.width && bitmap.height === board.height) {
-      bitmap.close()
-      return blob
-    }
-    // Match the dimensions used for rendering, including stretched terrain textures.
-    const canvas = document.createElement('canvas')
-    canvas.width = board.width
-    canvas.height = board.height
-    canvas.getContext('2d')!.drawImage(bitmap, 0, 0, board.width, board.height)
+  const response = await fetch(url(board))
+  if (!response.ok) throw Error('无法读取地图底图')
+  const blob = await response.blob()
+  const bitmap = await createImageBitmap(blob)
+  if (board.url && bitmap.width === board.width && bitmap.height === board.height) {
     bitmap.close()
-    return png(canvas)
+    return blob
   }
-  return png(await ruinImage())
+  // Match the dimensions used for rendering, including stretched terrain textures.
+  const canvas = document.createElement('canvas')
+  canvas.width = board.width
+  canvas.height = board.height
+  canvas.getContext('2d')!.drawImage(bitmap, 0, 0, board.width, board.height)
+  bitmap.close()
+  return png(canvas)
 }
 
 function png(canvas: HTMLCanvasElement) {

@@ -15,7 +15,7 @@ try {
   const [alice, bob, side] = [...host.runtime.clients].map(open)
   const clients = [alice, bob]
   for (let i = 2; i < 12; i++) clients.push(open(channel.connect({ userId: `rt${i}`, role: 'member' })))
-  const call = (client, op, more = {}) => client.backend.call('vtt', { board: 'Ruin', op, ...more })
+  const call = (client, op, more = {}) => client.backend.call('vtt', { board: 'Dungeon', op, ...more })
   const sent = new Map()
   let deliveries = 0, leaks = 0, received = 0, accepted = 0, dropped = 0, worst = 0
   const latency = []
@@ -36,12 +36,12 @@ try {
     })
     c.realtime.on('vtt', () => { if (i !== 0) leaks++ }, { audience: 'managers' })
   })
-  await call(alice, 'switch', { id: 'Ruin' })
+  await call(alice, 'switch', { id: 'Dungeon' })
   const enemy = (await call(alice, 'read')).scene.pieces.find(t => t.id === 'p4')
   await call(alice, 'batch', { items: [{ id: 'p4', version: enemy.version, patch: { hidden: true } }] })
   const hidden = await call(alice, 'read')
   await call(alice, 'lock', { items: [{ id: 'p4' }], gesture: 'secret' })
-  await alice.realtime.send('vtt', { board: 'Ruin', revision: hidden.revision, op: 'drag', gesture: 'secret',
+  await alice.realtime.send('vtt', { board: 'Dungeon', revision: hidden.revision, op: 'drag', gesture: 'secret',
     items: [{ id: 'p4', x: 501, y: 305 }] })
   await call(alice, 'release', { items: [{ id: 'p4' }], gesture: 'secret' })
   for (let i = 6; i < 100; i++) await call(alice, 'spawn', { asset: 'Fighter', x: 100 + i, y: 300 })
@@ -57,7 +57,7 @@ try {
     const jobs = clients.map((c, i) => {
       const x = 200 + i + (tick % 50) * 12
       sent.set(x, now)
-      return c.realtime.send('vtt', { board: 'Ruin', revision: rev, op: 'signal', kind: 'cursor', x, y: 400 })
+      return c.realtime.send('vtt', { board: 'Dungeon', revision: rev, op: 'signal', kind: 'cursor', x, y: 400 })
     })
     if (tick % 20 === 0) {
       const view = await call(bob, 'read')

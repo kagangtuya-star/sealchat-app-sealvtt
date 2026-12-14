@@ -1,11 +1,24 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { initialCatalog, initialScene, maskSize, packMask, unpackMask } from '../src/model.ts'
+import { initialCatalog, initialScene as starter, maskSize, packMask, unpackMask } from '../src/model.ts'
 import { edit } from '../backend/actions.ts'
 import { explore, lightingFrame } from '../backend/sight.ts'
+import { openScene as initialScene } from './open-scene.mjs'
 
 const catalog = initialCatalog()
-const board = catalog.maps.find(m => m.id === 'Ruin')
+const board = catalog.maps.find(m => m.id === 'Dungeon')
+
+test('the dungeon gate hides the eastern crypt and its light until opened', () => {
+  const scene = starter(board)
+  const closed = explore(scene, board, false).player
+  assert.deepEqual(closed.pieces.map(p => p.id), ['p0', 'p1', 'p2', 'p3', 'p4'])
+  assert.ok(closed.glows.length > 0 && !closed.glows.some(g => g.x === 1376))
+  assert.equal(closed.marks.length, 0)
+  scene.marks.find(m => m.kind === 'door').open = true
+  const open = explore(scene, board, false).player
+  assert.ok(open.pieces.some(p => p.id === 'p5'))
+  assert.ok(open.glows.some(g => g.x === 1376))
+})
 const lighting = (scene, patch, gm = true) =>
   edit(scene, board, catalog, gm, { op: 'lighting', ...patch }, () => false)
 

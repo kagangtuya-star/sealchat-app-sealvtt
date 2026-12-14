@@ -20,7 +20,7 @@ apps/sealchat-vtt/
 │   ├── interaction.ts      # 画布指针、键盘、选区、拖拽与租约手势控制器
 │   ├── render.ts           # Canvas 2D 棋盘、迷雾、棋子与绘图渲染器
 │   ├── weather.ts          # 程序化天气粒子与云雾渲染引擎
-│   ├── assets.ts           # 素材 URL 解析、图片缓存与「潮汐遗迹」程序化底图
+│   ├── assets.ts           # 素材 URL 解析与图片缓存
 │   ├── markGeometry.ts     # 图形包围盒、控制柄命中与法术模板几何尺寸计算
 │   ├── ot.ts               # 客户端与 Goja 后端共享的纯文本 OT 引擎（UTF-16 码元）
 │   ├── markdown.ts         # XSS 安全的受限 Markdown 渲染器

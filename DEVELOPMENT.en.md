@@ -20,7 +20,7 @@ apps/sealchat-vtt/
 │   ├── interaction.ts      # Canvas pointer, keyboard, selection & drag lease controller
 │   ├── render.ts           # Canvas 2D board, fog, token & mark renderer
 │   ├── weather.ts          # Procedural animated weather particle & cloud engine
-│   ├── assets.ts           # Asset URL resolver, image cache & procedural Ruin map
+│   ├── assets.ts           # Asset URL resolver and image cache
 │   ├── markGeometry.ts     # Mark bounding boxes, handle hit-testing & spell sizing
 │   ├── ot.ts               # Shared UTF-16 plain-text OT engine (browser + Goja)
 │   ├── markdown.ts         # XSS-safe constrained Markdown renderer

@@ -2,12 +2,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { parseWalls, exportWalls, ddDocument, mapGeometry } from '../src/wallData.ts'
 import { blocksMovement, blocksSight, pathBlocked, resolveMove, wallColliders, waypointsBlocked } from '../src/collision.ts'
-import { initialCatalog, initialScene } from '../src/model.ts'
+import { initialCatalog } from '../src/model.ts'
+import { openScene as initialScene } from './open-scene.mjs'
 import { edit } from '../backend/actions.ts'
 import { explore } from '../backend/sight.ts'
 
 const catalog = initialCatalog()
-const board = catalog.maps.find(m => m.id === 'Ruin')
+const board = catalog.maps.find(m => m.id === 'Dungeon')
 const read = (obj, objects) => parseWalls(JSON.stringify(obj), board, objects)
 
 test('fog clips collision runs and only exposes a door at its visible midpoint', () => {

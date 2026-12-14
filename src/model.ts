@@ -326,7 +326,7 @@ const names = {
 export function initialCatalog(): Catalog {
   const maps = Object.entries({
     Grass: '草原',
-    Ruin: '潮汐遗迹',
+    Dungeon: '星陨地宫',
     Stone: '岩石',
     Water: '水面',
     Sand: '沙地',
@@ -407,19 +407,47 @@ export function initialScene(map: Board): Scene {
     dynamic: true,
     dark: false,
   }
-  if (map.id === 'Ruin') {
+  if (map.id === 'Dungeon') {
+    scene.fogEnabled = scene.dark = true
+    // Match art/Dungeon.svg in logical board pixels (25 x 16 squares).
+    function segment(kind: string, x: number, y: number, u: number, v: number, color = '#da695b') {
+      scene.marks.push({
+        id: `d${scene.marks.length}`, kind, points: [{ x, y }, { x: u, y: v }],
+        color, width: 3, fill: false, dash: 'solid', text: '', open: false, version: 1,
+        ...(kind === 'light' ? { beam: { bright: 0.68, angle: 360, direction: 0 } } : {}),
+      })
+    }
+    const outline = [
+      [7,7],[7,5],[9,3],[11,3],[11,1],[14,1],[14,3],[16,3],[18,5],[18,7],
+      [19,7],[19,3],[24,3],[24,13],[19,13],[19,9],[18,9],[18,11],[16,13],
+      [14,13],[14,15],[11,15],[11,13],[9,13],[7,11],[7,9],[6,9],[6,13],
+      [1,13],[1,3],[6,3],[6,7],[7,7],
+    ]
+    for (let i = 1; i < outline.length; i++) {
+      const [x,y] = outline[i-1], [u,v] = outline[i]
+      segment('wall', x*64, y*64, u*64, v*64)
+    }
+    segment('wall', 64,448,320,448)
+    segment('wall', 128,576,384,576)
+    segment('wall', 1216,448,1472,448)
+    segment('wall', 1280,576,1536,576)
+    segment('door', 1216,448,1216,576)
+    for (const x of [672, 928]) for (const y of [288, 736])
+      segment('light', x, y, x+330, y, '#ffad43')
+    segment('light', 224,480,504,480,'#70c9ff')
+    segment('light', 1376,544,1096,544,'#70c9ff')
     const { assets } = initialCatalog()
     scene.pieces = [
       [9, 7],
       [8, 9],
-      [10, 10],
+      [11, 10],
       [14, 6],
       [15, 8],
-      [16, 9],
+      [20, 7],
     ].map(([x, y], i) => ({
       ...piece(`p${i}`, assets[[0, 1, 2, 4, 4, 5][i]], { x: x * 64 + 32, y: y * 64 + 32 }),
       name: ['战士', '法师', '牧师', '地精 1', '地精 2', '亡灵'][i],
-      sight: i < 3 ? 6 : 0,
+      sight: i < 3 ? 13 : 0,
       shareVision: i < 3,
       color: i < 3 ? '#65e1bd' : '#ff886e',
     }))

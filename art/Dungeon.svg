@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="3200" height="2048" viewBox="0 0 1600 1024">
+  <defs>
+    <pattern id="rock" width="51" height="45" patternUnits="userSpaceOnUse">
+      <rect width="51" height="45" fill="#e8e8e8"/>
+      <path d="M-5 14L11-3M-2 17L15 0M0 22L20 1M4 22L23 2M8 24L28 3M14 25L30 8M19 25L34 10M24 28L38 14M29 31L41 19M35 32L46 21M39 36L53 22M42 39L55 26M46 41L52 35M0 30L11 43M4 29L17 44M9 30L22 45M15 31L27 45M21 33L31 44M27 34L36 44M30-3L50 18M36 0L52 16M42 0L51 9M47 0L52 6" stroke="#353535" stroke-width="1.6"/>
+    </pattern>
+    <pattern id="flag" width="256" height="192" patternUnits="userSpaceOnUse">
+      <rect width="256" height="192" fill="#f6f6f6"/>
+      <path fill="#eaeaea" d="M3 4L58 3L62 10L60 60L5 61ZM131 66L183 67L189 72L189 124L132 126ZM67 132L122 130L127 137L124 189L73 190L66 185Z"/>
+      <path stroke="#949494" fill="none" stroke-width="1.2" d="M0 1L61 2L65 1L187 1L193 3L256 1M0 64L54 63L63 60L70 65L127 64L131 62L186 64L192 61L199 65L256 64M0 128L62 129L68 126L121 128L128 125L134 128L191 127L196 130L256 128M1 0L2 51L0 65L1 192M64 0L63 58L66 69L64 126L65 192M128 0L129 59L126 67L128 121L130 132L128 192M192 0L191 61L193 67L192 124L190 135L192 192"/>
+      <path stroke="#505050" fill="none" d="M62 60L50 51L51 43L38 34M50 51L42 50M191 126L204 115L203 108L214 97M204 115L214 113M129 0L140 13L137 18L148 28M64 149L53 157L51 171L44 176M4 6L23 5M68 69L69 83M133 132L148 132M185 188L173 189M197 6L204 6M6 124L18 123M246 68L252 69"/>
+      <path stroke="#666" stroke-linecap="round" stroke-width="2" d="M28 19h1m3 4h.1m-11 3h.5M101 98h1m4-6h.5m-10 2h.5M154 158h.5m6 5h.1M238 41h1M18 141h1M79 55h2M181 73h1M223 177h1"/>
+    </pattern>
+    <path id="plan" d="M448 448V320L576 192H704V64H896V192H1024L1152 320V448H1216V192H1536V832H1216V576H1152V704L1024 832H896V960H704V832H576L448 704V576H384V832H64V192H384V448Z"/>
+    <g id="column" stroke="#171717" fill="#fafafa">
+      <path d="M-32-24H25L35-15V32L25 42H-24L-32 34Z" fill="#222"/>
+      <rect x="-32" y="-32" width="64" height="64" rx="4" stroke-width="4"/>
+      <circle r="27" stroke-width="3"/><circle r="21"/><circle r="17" fill="url(#rock)"/>
+      <path d="M-30-30L-19-19M30-30L19-19M30 30L19 19M-30 30L-19 19" stroke-width="3"/>
+    </g>
+    <g id="ray" stroke="#1b1b1b" stroke-width="2">
+      <path fill="#fff" d="M-19-24L0-141L19-24Z"/><path d="M0-141L19-24L0-36Z"/>
+      <path d="M0-153V-165M-9-151L-10-158M9-151L10-158M18-150L19-159M-18-150L-19-159"/>
+    </g>
+    <g id="cross">
+      <use xlink:href="#ray"/><use xlink:href="#ray" transform="rotate(90)"/><use xlink:href="#ray" transform="rotate(180)"/><use xlink:href="#ray" transform="rotate(270)"/>
+    </g>
+    <g id="tomb" stroke="#161616" stroke-width="3">
+      <path fill="#222" d="M-33-54H35V55L20 70H-20L-33 52Z"/>
+      <path fill="#eee" d="M-35-60H35V49L22 60H-22L-35 49Z"/>
+      <path fill="none" d="M-29-53H29V44L18 54H-18L-29 44ZM-23-48H23V40L13 48H-13L-23 40Z"/>
+      <path d="M0-36V34M-16-16H16" stroke-width="7"/><path d="M-7-36H7M-7 34H7M-16-23V-9M16-23V-9"/>
+    </g>
+    <g id="stairs" fill="none" stroke="#111" stroke-width="3">
+      <path d="M-92 0H92M-90 22H90M-88 42H88M-86 60H86M-84 76H84M-82 90H82M-80 102H80M-78 112H78M-76 120H76M-74 126H74M-92 0L-74 126M92 0L74 126"/>
+      <path d="M-88 5H88M-86 27H86M-84 47H84M-82 65H82M-80 81H80M-78 95H78M-76 107H76M-74 117H74" stroke-width="1.4"/>
+    </g>
+    <g id="rubble" stroke="#111" fill="#ddd" stroke-width="2">
+      <path d="M0 0L13-12L27-5L23 10L6 11ZM30 12L43 5L54 19L35 25ZM-12 8L-18 22L-4 25L1 14ZM8 28L15 18L25 31ZM42-14L48-19L52-10Z"/>
+      <path d="M3 2L12-7L21-4M33 13L42 10L49 17M-10 33l4-3m7 9l5-4m29-40l5-3m-1 39l5-4m-68-18l4-3M30-20l3-4"/>
+    </g>
+    <g id="torch" fill="white" stroke="#111" stroke-width="3">
+      <circle r="19"/><circle r="13" fill="#222"/><path d="M0-24V24M-24 0H24M-17-17L17 17M-17 17L17-17"/><circle r="7"/>
+    </g>
+    <g id="gate" fill="#fff" stroke="#111" stroke-width="3">
+      <path d="M-13-66H13V-53H-13ZM-13 53H13V66H-13Z"/>
+      <path d="M-6-53H6V53H-6ZM-6 0H6M-6-46H6M-6 46H6M0-53V53"/>
+    </g>
+  </defs>
+  <rect width="1600" height="1024" fill="#fafafa"/>
+  <use xlink:href="#plan" fill="url(#rock)" stroke="url(#rock)" stroke-width="108" stroke-linejoin="round"/>
+  <use xlink:href="#plan" fill="url(#flag)" stroke="#111" stroke-width="26"/>
+  <use xlink:href="#plan" fill="none" stroke="#ddd" stroke-width="14" stroke-dasharray="29 3 24 3 34 4"/>
+  <use xlink:href="#plan" fill="none" stroke="#111" stroke-width="2"/>
+  <g transform="translate(800 512)" fill="none" stroke="#171717">
+    <circle r="185" stroke-width="5"/><circle r="178" stroke-width="2"/>
+    <circle r="172" stroke-width="9" stroke-dasharray="2 9"/><circle r="165" stroke-width="2"/>
+    <circle r="147" stroke-width="3"/><circle r="92"/><circle r="85" stroke-dasharray="3 5" stroke-width="4"/>
+    <use xlink:href="#cross" transform="rotate(22.5) scale(.53)" fill="#111"/>
+    <use xlink:href="#cross" transform="rotate(-22.5) scale(.53)" fill="#111"/>
+    <use xlink:href="#cross" transform="rotate(45) scale(.79)" fill="#111"/>
+    <use xlink:href="#cross" fill="#111"/><circle r="38" fill="#eee" stroke-width="4"/><circle r="29" fill="url(#rock)"/><circle r="16" fill="#111"/>
+  </g>
+  <use xlink:href="#stairs" transform="translate(800 826)"/>
+  <use xlink:href="#stairs" transform="translate(800 198) rotate(180)"/>
+  <use xlink:href="#column" x="608" y="320"/><use xlink:href="#column" x="992" y="320"/>
+  <use xlink:href="#column" x="608" y="704"/><use xlink:href="#column" x="992" y="704"/>
+  <g id="crypt">
+    <use xlink:href="#tomb" x="160" y="320"/><use xlink:href="#tomb" x="288" y="320"/>
+    <use xlink:href="#tomb" x="160" y="704"/><use xlink:href="#tomb" x="288" y="704"/>
+    <path d="M64 448H320M128 576H384" stroke="#111" stroke-width="22"/>
+    <path d="M64 448H320M128 576H384" stroke="#ddd" stroke-width="13" stroke-dasharray="28 4"/>
+    <use xlink:href="#rubble" x="98" y="235"/><use xlink:href="#rubble" x="301" y="779"/>
+    <use xlink:href="#rubble" transform="translate(205 551) rotate(-55) scale(.7)"/>
+    <use xlink:href="#torch" x="224" y="480"/>
+  </g>
+  <use xlink:href="#crypt" transform="translate(1600 1024) rotate(180)"/>
+  <use xlink:href="#gate" x="1216" y="512"/>
+  <use xlink:href="#rubble" x="479" y="371"/><use xlink:href="#rubble" x="1020" y="267"/>
+  <use xlink:href="#rubble" x="624" y="213"/><use xlink:href="#rubble" x="487" y="676"/>
+  <use xlink:href="#rubble" transform="translate(1082 700) rotate(-52)"/>
+  <use xlink:href="#rubble" transform="translate(952 794) rotate(162)"/>
+  <use xlink:href="#torch" x="672" y="288"/><use xlink:href="#torch" x="928" y="288"/>
+  <use xlink:href="#torch" x="672" y="736"/><use xlink:href="#torch" x="928" y="736"/>
+</svg>

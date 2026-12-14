@@ -4,17 +4,23 @@
 
 Run a shared tabletop in **SealChat**. Maps and token templates belong to your world, while each channel keeps its own encounter, fog of war, and notes.
 
-![The Tidal Ruins encounter with six tokens on the illuminated plaza](docs/screenshots/tabletop.webp)
+**GM view** · Six tokens, four braziers in the central hall, and a closed gate to the eastern crypt.
+
+![GM view of the illuminated Starfall Dungeon](docs/screenshots/tabletop.webp)
+
+**Player view** · The same encounter through the party's eyes. Open the eastern gate to reveal the undead guard and the blue light behind it.
+
+![Player view with dynamic vision and fog of war](docs/screenshots/player.webp)
 
 ## Getting started
 
-Download the application ZIP from [Releases](https://github.com/kagangtuya-star/sealchat-app-sealvtt/releases/latest), install it in your SealChat world, and review its permissions. Open the map library and select **潮汐遗迹** (Tidal Ruins) to explore the encounter above. To bring in Foundry VTT scenes and actors, connect the [FVTT Importer](https://github.com/kagangtuya-star/sealchat-app-fvtt-importer) to the same world instance.
+Download the application ZIP from [Releases](https://github.com/kagangtuya-star/sealchat-app-sealvtt/releases/latest), install it in your SealChat world, and review its permissions. New channels open **星陨地宫** (Starfall Dungeon) with dynamic lighting enabled. To bring in Foundry VTT scenes and actors, connect the [FVTT Importer](https://github.com/kagangtuya-star/sealchat-app-fvtt-importer) to the same world instance.
 
 ---
 
 ## Features
 
-- **Boards & Grids**: Includes 7 built-in terrain and starter boards (**Grass** by default, plus a procedural **Ruin** demo board), custom map uploads, and per-channel scene isolation. Supports square, horizontal/vertical hex, and gridless modes with drag alignment, one-drag calibration, snapping, and 4 distance metrics.
+- **Boards & Grids**: Includes an [ink-drawn dungeon](art/Dungeon.svg), six terrain boards, custom map uploads, and per-channel scene isolation. Supports square, horizontal/vertical hex, and gridless modes with drag alignment, one-drag calibration, snapping, and 4 distance metrics.
 - **Tokens, Radial HUD & Templates**: Ships with 32 RPG class and creature portraits alongside custom uploads, folders, and favorites. Right-click or double-click a token for a FVTT-style radial HUD with in-place editing, resource math (`+n`, `-n`, `满`/`max`), batch multi-select editing, and inheritable folder/token preset templates.
 - **Drawings, Notes & Spell Templates**: Supports freehand brush, shapes, eraser, contrast-aware sticky notes, map text, and AoE spell templates (cone, circle, ring, rect, beam) with live grid dimensions and centered labels, plus multi-segment measuring, pings, laser pointer, sketches, and GM camera gather.
 - **Dynamic Vision & Fog of War**: Server-side visibility polygons block sight and light behind walls, doors, and windows; supports party `shareVision`, carried/placed lights, persistent exploration memory, manual fog tools (taking precedence over lighting), and a read-only GM **Player Preview**.
@@ -23,8 +29,6 @@ Download the application ZIP from [Releases](https://github.com/kagangtuya-star/
 - **Collaborative Markdown Notebook**: Collapsible right-edge sidebar with **PL** (shared), **GM** (GM-only), and **Private** tabs; lock-free real-time merging, Edit/Split/Preview modes, interactive task checkboxes, colored text spans, and per-user styling.
 
 ---
-
-![Token controls and resource bars on the battlefield](docs/screenshots/token-hud.webp)
 
 ## Controls & Shortcuts
 

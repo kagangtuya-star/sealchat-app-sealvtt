@@ -369,7 +369,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   const catalog = catalogDoc.value
   const tree = migrateFolders(catalog)
   const mapView = mapLibrary(catalog)
-  const active = await read(`active:${channel}`, 'Grass')
+  const active = await read(`active:${channel}`, 'Dungeon')
   const board = catalog.maps.find((b) => b.id === active.value) || catalog.maps[0]
   if (op === 'exportMap') {
     allow(gm)

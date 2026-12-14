@@ -7,10 +7,9 @@ import {
 } from './legacy/helpers/grid'
 import { beamWidth, conePoints, corners, dimensions, markFrame, textLayout } from './markGeometry'
 import { doorMidpoint } from './collision'
-import { image, ruin, url } from './assets'
+import { image, url } from './assets'
 import icons from './icons.json'
 import {
-  builtinOf,
   clamp,
   distance,
   effects,
@@ -713,7 +712,7 @@ export function render(
   c.scale(z, z)
   c.fillStyle = '#27312e'
   c.fillRect(0, 0, width, height)
-  const bg = builtinOf(s.board) === 'Ruin' ? ruin(invalidate) : image(url(s.board), invalidate)
+  const bg = image(url(s.board), invalidate)
   if (bg) c.drawImage(bg, 0, 0, width, height)
   c.beginPath()
   c.rect(0, 0, width, height)
