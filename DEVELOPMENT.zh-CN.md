@@ -2,7 +2,7 @@
 
 **中文** | [English](DEVELOPMENT.en.md) · [主说明](README.zh-CN.md)
 
-本文档记录 `apps/sealchat-vtt`（`sealchat.app.sealchat-vtt`）的工程结构、权限与存储边界、本地运行/测试命令、正式联调门槛及 Git 演进脉络。已批准的设计与验收基线见 [VTT-design.md](../../docs/VTT-design.md)。
+本文档记录 `sealchat.app.sealchat-vtt` 的工程结构、权限与存储边界、本地运行与测试命令及正式联调门槛。
 
 ---
 
@@ -118,16 +118,3 @@ npm --prefix apps/sealchat-vtt run dev -- --port 5180
 1. **后端能力要求**：服务器必须支持后端 `permissions.read` 与 `events.publishChannel`；缺少权限快照时返回 `CONFIG_REQUIRED`，不再保留按账号/世界/实例 ID 提权的测试分支。
 2. **专用 Profile 只读核验**：用官方 CLI 专用 profile 登录目标后，先只读核实世界、频道、应用读写与附件权限（MCP 权限不等于运行时授权），再验证图片 URL、资源访问、真实 Goja 限额与并发负载。
 3. **实例作用域约束**：仅面向 `world` 实例。向远端环境发布、授权、安装、更新或修改布局均须另行批准，本地测试不操作远端应用。
-
----
-
-## 开发演进时间线
-
-基于 `apps/sealchat-vtt` 目录 Git 提交历史整理的里程碑：
-
-1. **脚手架与基础几何迁移**（`5d1c064` → `2431d30`）：初始化 `@sealchat/cli` 项目与 `manifest.json`；移植向量、网格、法术模板、计时器、快捷键与 `visibility-polygon-js` 2D 视野算法；打包 7 张地形底图与 32 枚内置棋子头像。
-2. **数据模型与后端权威核心**（`347cb0e` → `99634ab`）：定义场景、目录、网格与天气模型；实现服务端 `sight.ts` 视野投影、`actions.ts` 变更校验、`worker.ts` CoW 分片存储、5 秒拖动租约与基于受众隔离的实时中继。
-3. **资源加载、Canvas 2D 渲染与交互控制**（`c113c67` → `f507294`）：实现素材 URL 解析与「潮汐遗迹」程序化底图生成、Delta 增量同步客户端、图形几何碰撞、Canvas 2D 棋盘/迷雾/棋子渲染、程序化天气粒子引擎与键鼠/触控控制器。
-4. **桌面 UI 体系完备化**（`f45d607` → `508a19a`）：引入静态 Lucide 图标与深色主题，落地浮动工具条与天气编辑器、画布内联文字/便签编辑器、FVTT 风格环绕 Token HUD 与批量编辑表单、先攻栏与回合光环、文件夹/批量素材库及根舞台集成。
-5. **协作笔记本与 OT 引擎**（`3bddf92` → `0daf9ca`）：实现客户端/后端共享 UTF-16 OT 引擎、按频道/权限隔离的无锁笔记本后端、XSS 安全 Markdown 渲染器与可折叠协同侧栏。
-6. **多维验证与模板继承扩展**（`9b17f33`、`69f945f`、`9c8bf15` 及当前工作区迭代）：补全无头测试、12 人并发与实时延迟压测、Goja 沙箱测试及笔记 OT 测试；当前迭代继续新增嵌套棋子文件夹、可继承棋子模板（`backend/templates.ts`、`src/TokenTemplate.vue`）及独立的 `shareVision` 队伍视野开关。

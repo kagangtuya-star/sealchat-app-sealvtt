@@ -2,10 +2,13 @@
 
 [中文](README.zh-CN.md) | **English** · [Development Guide](DEVELOPMENT.en.md)
 
-A **world-scoped Virtual Tabletop (VTT)** channel application for **SealChat**, featuring per-channel tabletop state, server-authoritative dynamic vision and fog of war, procedural weather, an initiative tracker, and a lock-free collaborative notebook.
+Run a shared tabletop in **SealChat**. Maps and token templates belong to your world, while each channel keeps its own encounter, fog of war, and notes.
 
-> [!NOTE]
-> This is a local development and verification build (see [VTT-design.md](../../docs/VTT-design.md) for the design baseline) and is not yet deployed. For architecture, local CLI workflows, test suites, and staging checks, see the [Development Guide](DEVELOPMENT.en.md).
+![The Tidal Ruins encounter with six tokens on the illuminated plaza](docs/screenshots/tabletop.webp)
+
+## Getting started
+
+Download the application ZIP from [Releases](https://github.com/kagangtuya-star/sealchat-app-sealvtt/releases/latest), install it in your SealChat world, and review its permissions. Open the map library and select **潮汐遗迹** (Tidal Ruins) to explore the encounter above. To bring in Foundry VTT scenes and actors, connect the [FVTT Importer](https://github.com/kagangtuya-star/sealchat-app-fvtt-importer) to the same world instance.
 
 ---
 
@@ -20,6 +23,8 @@ A **world-scoped Virtual Tabletop (VTT)** channel application for **SealChat**, 
 - **Collaborative Markdown Notebook**: Collapsible right-edge sidebar with **PL** (shared), **GM** (GM-only), and **Private** tabs; lock-free real-time merging, Edit/Split/Preview modes, interactive task checkboxes, colored text spans, and per-user styling.
 
 ---
+
+![Token controls and resource bars on the battlefield](docs/screenshots/token-hud.webp)
 
 ## Controls & Shortcuts
 

@@ -1,8 +1,8 @@
 # SealChat VTT Development & Architecture Guide
 
-[中文](DEVELOPMENT.zh-CN.md) | **English** · [Main README](README.en.md)
+[中文](DEVELOPMENT.zh-CN.md) | **English** · [Main README](README.md)
 
-This document covers the architecture, permissions, storage and sync boundaries, local CLI/testing workflows, staging requirements, and git timeline of `apps/sealchat-vtt` (`sealchat.app.sealchat-vtt`). See [VTT-design.md](../../docs/VTT-design.md) for the approved design and acceptance baseline.
+This document covers the architecture, permissions, storage and sync boundaries, local CLI/testing workflows, and staging requirements of `sealchat.app.sealchat-vtt`.
 
 ---
 
@@ -118,16 +118,3 @@ npm --prefix apps/sealchat-vtt run dev -- --port 5180
 1. **Required Host Capabilities**: Target servers must support backend `permissions.read` and `events.publishChannel`; missing permission snapshots fail closed with `CONFIG_REQUIRED` (no test elevation branches remain).
 2. **Read-Only Profile Verification**: Sign in with a dedicated `@sealchat/cli` profile to verify world, channel, app storage, and attachment permissions in read-only mode (MCP permissions do not equal runtime grants), then validate image URLs, asset access, real Goja limits, and concurrent load.
 3. **World Scope Policy**: Built strictly for `world`-scoped instances. Publishing, capability approval, installation, updates, or layout changes on remote environments require separate approval; local tests must not mutate remote apps.
-
----
-
-## Development Timeline
-
-Key milestones derived from the git history of `apps/sealchat-vtt`:
-
-1. **Scaffold & Legacy Geometry Port** (`5d1c064` → `2431d30`): Initialized the `@sealchat/cli` app scaffold and `manifest.json`; ported vector, grid, spell template, timer, shortcut, and `visibility-polygon-js` 2D line-of-sight helpers; bundled 7 terrain maps and 32 token portraits.
-2. **Data Model & Authoritative Worker** (`347cb0e` → `99634ab`): Defined scene, catalog, grid, and weather models; implemented server-side visibility/fog projection (`backend/sight.ts`), validated mutations (`backend/actions.ts`), CoW sharded storage, drag leases, and audience-filtered realtime relay (`backend/worker.ts`).
-3. **Assets, Canvas 2D Renderer & Interaction** (`c113c67` → `f507294`): Added asset resolution, image caching, and procedural `Ruin` board generation; delta-sync Embed client; mark hit-testing; Canvas 2D board/fog/token/mark renderer; procedural weather engine; and pointer/keyboard controller.
-4. **Full Tabletop UI Suite** (`f45d607` → `508a19a`): Bundled Lucide icons and dark theme; added floating tool strips, weather editor, inline map text/sticky notes, FVTT-style radial Token HUD and batch QuickEdit, initiative turn tracker with active turn marker, folder-enabled asset library, and root workspace orchestration.
-5. **Collaborative OT Notebook** (`3bddf92` → `0daf9ca`): Built shared UTF-16 OT engine (`src/ot.ts`), lock-free per-channel notebook backend (`backend/notes.ts`), XSS-safe Markdown renderer (`src/markdown.ts`), and collapsible sidebar (`src/Notebook.vue`).
-6. **Multi-Suite Verification & Inheritable Templates** (`9b17f33`, `69f945f`, `9c8bf15`, and working tree): Added headless tests, 12-client integration and realtime benchmarks, Goja runtime tests, and notebook OT suites; extended the catalog with nested token folders, inheritable token presets (`backend/templates.ts`, `src/TokenTemplate.vue`), and explicit per-token `shareVision` control.

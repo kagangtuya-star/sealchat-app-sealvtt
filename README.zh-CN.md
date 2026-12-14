@@ -1,11 +1,14 @@
 # SealChat VTT
 
-**中文** | [English](README.en.md) · [开发说明](DEVELOPMENT.zh-CN.md)
+**中文** | [English](README.md) · [开发说明](DEVELOPMENT.zh-CN.md)
 
 面向 **SealChat** 的世界级虚拟桌面（Virtual Tabletop）频道应用，支持多频道独立跑团场景、动态视野迷雾、程序化天气、先攻追踪与无锁协作笔记。
 
-> [!NOTE]
-> 当前为本地开发与验证版（设计基线见 [VTT-design.md](../../docs/VTT-design.md)），尚未正式部署。技术架构、本地运行、测试与联调门槛请查阅 [开发说明](DEVELOPMENT.zh-CN.md)。
+![潮汐遗迹：星盘广场上的六枚棋子](docs/screenshots/tabletop.webp)
+
+## 快速开始
+
+从 [Releases](https://github.com/kagangtuya-star/sealchat-app-sealvtt/releases/latest) 下载应用 ZIP，在 SealChat 世界中安装并审核权限。打开地图库，选择「潮汐遗迹」即可体验上图的示范局。要导入 Foundry VTT 场景和角色，请将 [FVTT 导入助手](https://github.com/kagangtuya-star/sealchat-app-fvtt-importer) 连接到同一世界级实例。
 
 ---
 
@@ -20,6 +23,8 @@
 - **无锁协作笔记**：右侧可折叠 Markdown 笔记本，分为 **PL 共享**、**GM 专属**与**个人私密**三区；多人无锁实时合并，支持编辑/分屏/预览、任务勾选、文字高亮配色与个人外观设置。
 
 ---
+
+![棋子环绕式快捷面板与资源条](docs/screenshots/token-hud.webp)
 
 ## 常用操作与快捷键
 
