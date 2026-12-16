@@ -620,7 +620,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
     const lease = room.leases.get(item.id)
     if (lease?.user === user && lease?.gesture === input.gesture) room.leases.delete(item.id)
   }
-  await refresh()
+  await sealchat.events.publishChannel('vtt.changed', { board: board.id, revision })
   return { id, revision }
 }
 sealchat.rpc.handle('vtt', async (ctx,input:any) => {

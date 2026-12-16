@@ -25,16 +25,23 @@ export function connection() {
   const live = shallowRef({ moving: [], signals: [] } as any)
   const members = ref<any[]>([])
   const message = ref('')
+  const syncError = ref('')
   const connected = ref(false)
   let client: ChannelEmbedClient
   let timer = 0,
-    heartbeat = 0,
+    sceneTimer = 0,
+    memberTimer = 0,
+    eventTimer = 0,
     expiry = 0,
     dirty = false,
     offline = false,
     preview = false,
     closed = false
   let epoch = 0, animation = 0
+  let active = false, starting = false, failures = 0
+  let sceneDue = Infinity, membersDue = Infinity
+  const retries = [5000, 15000, 30000, 60000]
+  const jitter = (ms: number) => Math.round(ms * (0.85 + Math.random() * 0.3))
   type Pose = Point & { size?: number }
   type Motion = { id: string; user: string; point: Pose; from: Pose; target: Pose; at: number; until: number }
   const motion = new Map<string, Motion>()
@@ -114,8 +121,56 @@ export function connection() {
   const call = (data: any) =>
     client.backend.call<any>('vtt', JSON.parse(JSON.stringify({ board: state.value?.board.id, ...data })))
   let pending: Promise<void> | undefined
+  function pause() {
+    clearTimeout(sceneTimer)
+    clearTimeout(memberTimer)
+    clearTimeout(eventTimer)
+    eventTimer = 0
+  }
+  function scheduleScene() {
+    clearTimeout(sceneTimer)
+    if (active && !offline && !document.hidden && Number.isFinite(sceneDue))
+      sceneTimer = window.setTimeout(refresh, Math.max(0, sceneDue - Date.now()))
+  }
+  function scheduleMembers() {
+    clearTimeout(memberTimer)
+    if (active && !offline && !document.hidden && Number.isFinite(membersDue))
+      memberTimer = window.setTimeout(online, Math.max(0, membersDue - Date.now()))
+  }
+  function visibility() {
+    if (document.hidden) {
+      if (eventTimer) sceneDue = Date.now()
+      pause()
+    } else {
+      scheduleScene()
+      scheduleMembers()
+    }
+  }
+  function changed(signal?: { board?: string; revision?: number }) {
+    if (!active || offline || failures || eventTimer) return
+    const current = state.value
+    if (current && signal?.board === current.board.id && Number.isSafeInteger(signal.revision)) {
+      if (signal.revision! <= current.revision) return
+      // A broadcast can arrive on either side of the author's write response.
+      if (pending) {
+        const generation = epoch
+        void pending.then(() => { if (generation === epoch) changed(signal) })
+        return
+      }
+    }
+    if (document.hidden) {
+      sceneDue = Date.now()
+      return
+    }
+    // A local refresh consumes any notifications queued before it starts.
+    eventTimer = window.setTimeout(refresh, 80)
+  }
   function refresh() {
-    if (offline || closed) return
+    if (offline || !active) return
+    clearTimeout(eventTimer)
+    eventTimer = 0
+    clearTimeout(sceneTimer)
+    sceneDue = Infinity
     if (pending) {
       dirty = true
       return pending
@@ -164,17 +219,35 @@ export function connection() {
           prev?.gm !== result.gm || prev?.preview !== result.preview)
           resetLive()
         connected.value = true
+        failures = 0
+        syncError.value = ''
+        if (sceneDue === Infinity) sceneDue = Date.now() + jitter(120000)
       } catch (e: any) {
         if (generation !== epoch) continue
+        dirty = false
+        clearTimeout(eventTimer)
+        eventTimer = 0
+        if (/execution budget/i.test(e?.message || String(e))) {
+          const delay = retries[failures++]
+          sceneDue = delay ? Date.now() + delay : Infinity
+          syncError.value = delay
+            ? (state.value ? '同步延迟，正在重试' : '场景加载超时，正在重试')
+            : '场景同步超时'
+          continue
+        }
         if (['PERMISSION_DENIED', 'CAPABILITY_DENIED', 'CONFIG_REQUIRED', 'SESSION_EXPIRED', 'CONTEXT_CHANGED'].includes(e?.code)) {
           state.value = undefined
           resetLive()
         }
+        failures = 0
+        syncError.value = ''
+        sceneDue = Date.now() + 20000
         connected.value = false
         tell(e)
       }
-    } while (dirty && !closed && !offline)
+    } while (dirty && active && !offline)
     pending = undefined
+    scheduleScene()
   }
   // One in-flight fallback call; replace stale pointer positions while waiting.
   function flushFrames() {
@@ -227,21 +300,39 @@ export function connection() {
     }
   }
   async function online() {
-    if (offline || closed) return
+    if (offline || !active) return
+    clearTimeout(memberTimer)
+    membersDue = Infinity
+    const current = client
     try {
       const online = await client.members.list({ scope: 'online' })
+      if (current !== client || offline || !active) return
       members.value = online.map(m => ({ ...m, avatar: avatarURL(m.avatar) }))
     } catch {
+      if (current !== client || offline || !active) return
       members.value = []
     }
+    membersDue = Date.now() + jitter(300000)
+    scheduleMembers()
   }
   async function start() {
+    if (starting || closed) return
+    starting = true
     try {
-      clearInterval(heartbeat)
+      message.value = ''
+      syncError.value = ''
+      failures = 0
+      if (active) {
+        await refresh()
+        return
+      }
       const current = await SealChatEmbed.connect()
       client = current
       if (closed) return client.close()
-      client.events.on('vtt.changed', refresh)
+      active = true
+      offline = false
+      document.addEventListener('visibilitychange', visibility)
+      client.events.on('vtt.changed', changed)
       client.events.on('vtt.notes', (signal: any) => {
         if (signal && typeof signal.doc === 'string' && Number.isSafeInteger(signal.rev))
           noteListeners.forEach((fn) => fn(signal))
@@ -251,6 +342,8 @@ export function connection() {
       client.members.onChanged(online)
       client.context.onChanged(() => {
         epoch++
+        failures = 0
+        syncError.value = ''
         preview = false
         state.value = undefined
         resetLive()
@@ -264,6 +357,7 @@ export function connection() {
         epoch++
         resetLive()
         if (offline) {
+          pause()
           connected.value = false
           members.value = []
         } else {
@@ -275,25 +369,29 @@ export function connection() {
       client.session.onClosed(() => {
         if (closed || current !== client) return
         epoch++
+        active = false
+        pause()
+        syncError.value = ''
+        clearTimeout(timer)
         connected.value = false
         state.value = undefined
         resetLive()
-        clearInterval(heartbeat)
         message.value = '连接已关闭'
       })
       await refresh()
       void online()
-      heartbeat = window.setInterval(() => {
-        void refresh()
-        void online()
-      }, 20000)
     } catch (e) {
       tell(e)
+    } finally {
+      starting = false
     }
   }
   function stop() {
     closed = true
-    clearInterval(heartbeat)
+    active = false
+    epoch++
+    pause()
+    document.removeEventListener('visibilitychange', visibility)
     resetLive()
     clearTimeout(timer)
     client?.close()
@@ -312,6 +410,7 @@ export function connection() {
     live,
     members,
     message,
+    syncError,
     connected,
     call,
     send,

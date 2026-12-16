@@ -25,7 +25,7 @@ import { defaultMoveSpeed, weatherPresetGroups, weatherPresets, weatherSeed } fr
 import { weatherEngine, type WeatherPrefs } from './weather'
 import { tooltips } from './tooltip'
 const api = connection()
-const { state, message, connected, members, update, tell } = api
+const { state, message, syncError, connected, members, update, tell } = api
 const canvas = ref<HTMLCanvasElement>()
 const weatherCanvas = ref<HTMLCanvasElement>()
 const {
@@ -305,7 +305,8 @@ onBeforeUnmount(api.stop)
     />
     <canvas v-show="state" ref="weatherCanvas" class="weather" aria-hidden="true" />
     <div v-if="!state" class="status float">
-      {{ message || '正在连接 SealChat…' }}<button v-if="message" @click="api.start">重连</button>
+      {{ syncError || message || '正在连接 SealChat…' }}
+      <button v-if="syncError || message" @click="api.start">{{ syncError ? '重新加载' : '重连' }}</button>
     </div>
     <template v-else>
       <TurnMarker :state="state" :cam="cam" :over="over" :grid="grid" />
@@ -747,7 +748,10 @@ onBeforeUnmount(api.stop)
         :initial="formation" :spawn="spawn" :numbering="numbering" :world="world" :zoom="zoom"
         @placed="formation = $event; deployment = undefined" @cancel="deployment = undefined" />
       <Notebook :api="api" :gm="state.gm" :uid="state.uid" @offset="notesOffset = $event" />
-      <div v-if="message" class="status float" role="status">{{ message }}</div>
+      <div v-if="message || syncError" class="status float" role="status">
+        {{ message || syncError }}
+        <button v-if="!message && syncError" @click="api.start">重新加载</button>
+      </div>
     </template>
   </main>
 </template>
