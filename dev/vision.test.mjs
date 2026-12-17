@@ -8,6 +8,38 @@ import { openScene as initialScene } from './open-scene.mjs'
 const catalog = initialCatalog()
 const board = catalog.maps.find(m => m.id === 'Dungeon')
 
+test('incremental lighting agrees with independent point tests and full projections', () => {
+  const scene = starter(board)
+  const { rows, cols, step } = maskSize(board)
+  let prior = explore(scene, board, true)
+  const geometry = prior.view.geometry
+  const staticLight = [...prior.view.fields.values()].at(-1)
+  for (const change of [
+    { x: 740, y: 452, sight: 3, lit: true, light: 1, dim: 4 },
+    { x: 810, angle: 72, rotation: 95 }, { hidden: true }, { hidden: false, shareVision: false, lit: false },
+    { x: 1200 }, { x: 800, shareVision: true, angle: 360, sight: 5 },
+  ]) {
+    Object.assign(scene.pieces[0], change)
+    const expected = explore(structuredClone(scene), board, true)
+    const next = explore(scene, board, true, prior)
+    assert.equal(next.view.geometry, geometry)
+    assert.ok([...next.view.fields.values()].includes(staticLight))
+    for (const k of ['mask', 'edges', 'memory', 'player']) assert.deepEqual(next[k], expected[k])
+    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+      const v = next.view.visibility({ x: (x + 0.5) * step, y: (y + 0.5) * step })
+      const i = y * cols + x
+      assert.equal(+next.mask[i], v === 1 && scene.memory[i] !== '1' ? 0 : v)
+    }
+    prior = next
+  }
+  scene.marks.find(m => m.kind === 'door').open = true
+  const open = explore(scene, board, false, prior)
+  assert.notEqual(open.view.geometry, geometry)
+  assert.deepEqual(open.player, explore(scene, board, false).player)
+  scene.memory = ''
+  assert.equal(explore(scene, board, true, open).mask, explore(scene, board, false).mask)
+})
+
 test('the dungeon gate hides the eastern crypt and its light until opened', () => {
   const scene = starter(board)
   const closed = explore(scene, board, false).player
@@ -65,10 +97,12 @@ test('transient vision matches the destination without persisting intermediate e
   scene.fogEnabled = scene.dark = true
   Object.assign(scene.pieces[0], { lit: true, light: 2, dim: 4 })
   scene.marks.push({ kind: 'wall', points: [{ x: 870, y: 0 }, { x: 870, y: 850 }] })
-  const { mask } = explore(scene, board, true)
+  const projection = explore(scene, board, true)
+  const { mask } = projection
   const saved = structuredClone(scene)
   const point = { x: 932, y: 400 }
-  const frame = lightingFrame(scene, board, { mask, poses: new Map([['p0', point]]) })
+  const frame = lightingFrame(scene, board, { poses: new Map([['p0', point]]) }, projection)
+  assert.equal(frame.view.geometry, projection.view.geometry)
   assert.deepEqual(scene, saved)
   assert.notEqual(frame.mask, mask)
   assert.equal(explore(scene, board, false).mask, mask)

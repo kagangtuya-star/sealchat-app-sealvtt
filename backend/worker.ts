@@ -17,7 +17,7 @@ import { explore, lightingFrame, sight } from './sight.ts'
 import { notes } from './notes.ts'
 import { assignFolder, destination, editFolder, editTemplate, mapLibrary, migrateFolders, publicTemplate } from './templates.ts'
 import { geometry, maxGeometry, packScene, unpackScene, type PackedScene } from '../src/geometry.ts'
-import { resolveMove, wallColliders, waypointsBlocked } from '../src/collision.ts'
+import { resolveMove, waypointsBlocked } from '../src/collision.ts'
 import { registerImports } from './imports.ts'
 import type { ChannelAppBackendContext, SealChatBackendApi } from '@sealchat/channel-app-sdk'
 
@@ -185,11 +185,11 @@ function restore(
   gm: boolean,
   board: Board,
   busy: (id: string) => boolean,
+  view: ReturnType<typeof sight>,
 ) {
   requireThat(h, 'REVISION_CONFLICT', '暂无可撤销的编辑')
   const list: (Piece | Mark)[] = scene[h.key]
-  const view = sight(scene, board)
-  const colliders = h.key === 'pieces' ? wallColliders(scene.marks) : []
+  const colliders = view.geometry.colliders
   for (const c of h.changes) {
     const existing = list.find((p) => p.id === c.id)
     const expected = undo ? c.after : c.before
@@ -599,10 +599,10 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   const from = undo ? history.undo : history.redo
   const paths = new Map<string, Point[]>()
   let id: string | string[] | undefined
-  if (undo || op === 'redo') restore(scene, from[from.length - 1], undo, gm, board, busy)
-  else id = edit(scene, board, catalog, gm, input, busy, paths)
+  if (undo || op === 'redo') restore(scene, from[from.length - 1], undo, gm, board, busy, snapshot.projected.view)
+  else id = edit(scene, board, catalog, gm, input, busy, paths, snapshot.projected.view)
   requireThat(scene.pieces.length <= 150, 'SCENE_FULL', '场景对象过多')
-  const projected = explore(scene, board, true)
+  const projected = explore(scene, board, true, snapshot.projected)
   if (board.importKey && legacyScene(doc, board.id) && old.marks.some(geometry) && !(await db.get(`seed:${board.id}`))) {
     await storeSeed(board.id, { ...initialScene(board), marks: old.marks.filter(geometry), dark: old.dark })
   }
@@ -660,7 +660,7 @@ async function handleFrame(ctx: ChannelAppBackendContext, input: any) {
   const base = { user, board: board.id, revision }
   if (input.op === 'drag') {
     requireThat(Array.isArray(input.items) && input.items.length > 0 && input.items.length <= 150)
-    const colliders = wallColliders(scene.marks)
+    const colliders = view.geometry.colliders
     const bypassWalls = gm && input.bypassWalls === true
     const moving = []
     const resolved = new Map<string, Point>()
@@ -697,10 +697,12 @@ async function handleFrame(ctx: ChannelAppBackendContext, input: any) {
         if (lease.pose && lease.revision === revision && now - lease.at! < 1200) poses.set(id, lease.pose)
       const key = JSON.stringify(Array.from(poses))
       if (snapshot.tracking?.key !== key) {
-        const frame = lightingFrame(scene, board, { mask: snapshot.projected.mask, poses })
+        const frame = lightingFrame(scene, board, { poses }, snapshot.projected)
         snapshot.tracking = { at: now, key, lighting: packMask(frame.mask), edges: frame.edges, visible: frame.view.visible }
       }
-      snapshot.tracking.at = now
+      // Leave time for position frames even when computing light takes longer
+      // than the throttle interval.
+      snapshot.tracking.at = Date.now()
       const { lighting, edges } = snapshot.tracking
       await sealchat.realtime.broadcast('vtt', { ...base, lighting, edges })
     }

@@ -30,7 +30,14 @@ function setup(t) {
     session: { onClosed(fn) { events.close = fn } },
     members: { onChanged() {}, async list() { calls.members++; return [] } },
     backend: { async call(_, data) {
-      if (data.op !== 'read') { events['vtt.changed']({}); return {} }
+      if (data.op !== 'read') {
+        if (calls.writeError) {
+          calls.writes = (calls.writes || 0) + 1
+          throw calls.writeError
+        }
+        events['vtt.changed']({})
+        return {}
+      }
       calls.reads++
       if (calls.fail) throw Error('script exceeded its execution budget')
       return { board: { id: 'Dungeon' }, revision: 1 }
@@ -130,6 +137,25 @@ test('offline and closed sessions stop timers; only a closed session needs a new
   assert.equal(calls.reads, 2)
   await Promise.all([api.start(), api.start()])
   assert.deepEqual(calls, { reads: 3, members: 3, connects: 2 })
+})
+
+test('recovering VM delays reads, suppresses bursts and never retries writes', async t => {
+  const { api, calls, events, tick } = setup(t)
+  await api.start()
+  calls.writeError = Object.assign(Error('runtime is recovering from a fault'), {
+    code: 'RUNTIME_BUSY', details: { retryAfterMs: 2300 },
+  })
+  await api.update({ op: 'batch' })
+  events['vtt.changed']({})
+  await api.refresh()
+  await api.update({ op: 'batch' })
+  await tick(2299)
+  assert.equal(calls.reads, 1)
+  assert.equal(calls.writes, 1)
+  await tick(260)
+  assert.equal(calls.reads, 2)
+  assert.equal(calls.writes, 1)
+  assert.equal(api.syncError.value, '')
 })
 
 test('budget errors back off despite broadcasts; retry reuses the session', async t => {

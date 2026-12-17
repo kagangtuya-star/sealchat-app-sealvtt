@@ -24,7 +24,7 @@ import {
   type Weather,
 } from '../src/model.ts'
 import { sight } from './sight.ts'
-import { doorMidpoint, pathBlocked, wallColliders, waypointsBlocked } from '../src/collision.ts'
+import { doorMidpoint, pathBlocked, waypointsBlocked } from '../src/collision.ts'
 
 export function requireThat(ok: unknown, code = 'INVALID_PARAMS', message = '参数无效'): asserts ok {
   if (!ok) throw Object.assign(new Error(message), { code })
@@ -328,6 +328,7 @@ export function edit(
   input: any,
   busy: (id: string) => boolean,
   paths?: Map<string, Point[]>,
+  priorView?: ReturnType<typeof sight>,
 ) {
   const { op } = input
   if (op === 'walls') {
@@ -345,7 +346,7 @@ export function edit(
     scene.marks.push(...added)
     return
   }
-  const view = sight(scene, board)
+  const view = priorView ?? sight(scene, board)
   const editable = (id: string) => {
     const p = scene.pieces.find((t) => t.id === id)
     allow(p && (gm || (!p.locked && view.ids.has(id))))
@@ -389,7 +390,7 @@ export function edit(
   }
   if (op === 'batch') {
     requireThat(Array.isArray(input.items) && input.items.length && input.items.length <= 150)
-    const colliders = wallColliders(scene.marks)
+    const colliders = view.geometry.colliders
     const bypassWalls = gm && input.bypassWalls === true
     for (const item of input.items) {
       const p = editable(item.id)

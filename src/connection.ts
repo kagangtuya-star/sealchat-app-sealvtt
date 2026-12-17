@@ -40,6 +40,7 @@ export function connection() {
   let epoch = 0, animation = 0
   let active = false, starting = false, failures = 0
   let sceneDue = Infinity, membersDue = Infinity
+  let recovering = false
   const retries = [5000, 15000, 30000, 60000]
   const jitter = (ms: number) => Math.round(ms * (0.85 + Math.random() * 0.3))
   type Pose = Point & { size?: number }
@@ -117,9 +118,36 @@ export function connection() {
     clearTimeout(timer)
     timer = window.setTimeout(() => (message.value = ''), 4000)
   }
+  function recover(error: any) {
+    const hint = error?.details?.retryAfterMs
+    const busy = error?.code === 'RUNTIME_BUSY' && (Number.isFinite(hint) || /recovering from a fault/i.test(error.message))
+    if (!busy && !/execution budget/i.test(error?.message || String(error))) return false
+    if (recovering && sceneDue > Date.now()) return true
+    const delay = busy ? (Number.isFinite(hint) ? Math.max(1, Math.min(60000, hint)) : 10000)
+      + Math.ceil(Math.random() * 250) : retries[failures++]
+    recovering = true
+    epoch++ // A read already in flight belongs to the failed runtime.
+    dirty = false
+    clearTimeout(eventTimer)
+    eventTimer = 0
+    resetLive()
+    client.realtime.cancel?.('vtt', 'drag')
+    sceneDue = delay ? Date.now() + delay : Infinity
+    syncError.value = delay ? '场景正在恢复，稍后自动同步' : '场景同步超时'
+    scheduleScene()
+    return true
+  }
   // MessagePort cannot clone Vue proxies; only RPC data (never files) is JSON.
-  const call = (data: any) =>
-    client.backend.call<any>('vtt', JSON.parse(JSON.stringify({ board: state.value?.board.id, ...data })))
+  async function call(data: any) {
+    if (recovering && data.op !== 'read') throw Error(syncError.value)
+    const generation = epoch
+    try {
+      return await client.backend.call<any>('vtt', JSON.parse(JSON.stringify({ board: state.value?.board.id, ...data })))
+    } catch (error) {
+      if (generation === epoch && data.op !== 'read' && recover(error)) throw Error(syncError.value)
+      throw error
+    }
+  }
   let pending: Promise<void> | undefined
   function pause() {
     clearTimeout(sceneTimer)
@@ -147,7 +175,7 @@ export function connection() {
     }
   }
   function changed(signal?: { board?: string; revision?: number }) {
-    if (!active || offline || failures || eventTimer) return
+    if (!active || offline || recovering || failures || eventTimer) return
     const current = state.value
     if (current && signal?.board === current.board.id && Number.isSafeInteger(signal.revision)) {
       if (signal.revision! <= current.revision) return
@@ -167,6 +195,7 @@ export function connection() {
   }
   function refresh() {
     if (offline || !active) return
+    if (recovering && Date.now() < sceneDue) return scheduleScene()
     clearTimeout(eventTimer)
     eventTimer = 0
     clearTimeout(sceneTimer)
@@ -183,7 +212,7 @@ export function connection() {
       dirty = false
       const generation = epoch
       try {
-        const prev = state.value
+        const prev = recovering ? undefined : state.value
         const request = {
           op: 'read',
           paged: true,
@@ -219,6 +248,7 @@ export function connection() {
           prev?.gm !== result.gm || prev?.preview !== result.preview)
           resetLive()
         connected.value = true
+        recovering = false
         failures = 0
         syncError.value = ''
         if (sceneDue === Infinity) sceneDue = Date.now() + jitter(120000)
@@ -227,14 +257,8 @@ export function connection() {
         dirty = false
         clearTimeout(eventTimer)
         eventTimer = 0
-        if (/execution budget/i.test(e?.message || String(e))) {
-          const delay = retries[failures++]
-          sceneDue = delay ? Date.now() + delay : Infinity
-          syncError.value = delay
-            ? (state.value ? '同步延迟，正在重试' : '场景加载超时，正在重试')
-            : '场景同步超时'
-          continue
-        }
+        recovering = false
+        if (recover(e)) continue
         if (['PERMISSION_DENIED', 'CAPABILITY_DENIED', 'CONFIG_REQUIRED', 'SESSION_EXPIRED', 'CONTEXT_CHANGED'].includes(e?.code)) {
           state.value = undefined
           resetLive()
@@ -255,8 +279,9 @@ export function connection() {
     const [key, payload] = queued.entries().next().value!
     queued.delete(key)
     sending = true
+    const generation = epoch
     void client.backend.call('vtt.frame', payload).catch((error: any) => {
-      if (!offline && !closed && error?.code !== 'WS_OFFLINE') tell(error)
+      if (generation === epoch && !offline && !closed && error?.code !== 'WS_OFFLINE' && !recover(error)) tell(error)
     }).finally(() => {
       sending = false
       if (!closed) frameTimer = window.setTimeout(() => {
@@ -267,7 +292,7 @@ export function connection() {
   }
   function send(data: any) {
     const current = state.value
-    if (!current || !current.canEdit || current.preview || closed || offline) return
+    if (!current || !current.canEdit || current.preview || closed || offline || recovering) return
     const payload = JSON.parse(JSON.stringify({ ...data, board: current.board.id, revision: current.revision }))
     const key = data.kind || data.op
     if (rpcFrames) {
@@ -286,7 +311,7 @@ export function connection() {
         }
         return
       }
-      if (!offline && !closed && error?.code !== 'WS_OFFLINE') tell(error)
+      if (!offline && !closed && error?.code !== 'WS_OFFLINE' && !recover(error)) tell(error)
     })
   }
   async function update(data: any) {
@@ -295,6 +320,7 @@ export function connection() {
       await refresh()
       return result
     } catch (e) {
+      if (recovering) return
       tell(e)
       await refresh()
     }
@@ -320,6 +346,8 @@ export function connection() {
     starting = true
     try {
       message.value = ''
+      if (recovering && Number.isFinite(sceneDue) && sceneDue > Date.now()) return scheduleScene()
+      recovering = false
       syncError.value = ''
       failures = 0
       if (active) {
@@ -342,6 +370,7 @@ export function connection() {
       client.members.onChanged(online)
       client.context.onChanged(() => {
         epoch++
+        recovering = false
         failures = 0
         syncError.value = ''
         preview = false
@@ -370,6 +399,7 @@ export function connection() {
         if (closed || current !== client) return
         epoch++
         active = false
+        recovering = false
         pause()
         syncError.value = ''
         clearTimeout(timer)
