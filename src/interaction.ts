@@ -5,6 +5,7 @@ import { doorAt, effectiveMarks, hitDrawing, layerOf, pieceLayout, render, snap,
 import { corners, markHandle, transformMark } from './markGeometry'
 import { appendWaypoint, pathBlocked, resolveMove, wallColliders, type Waypoint } from './collision'
 import { wallCapacity } from './geometry'
+import { groupDelta, inLayer, inside, layerHit, transformedPoints, type LayerChange } from './layerSelection'
 import {
   clamp, defaultMoveSpeed, defaultWeather, distance, hits, isText, privileged, fogs, walls, type Collider, type Mark, type Piece, type Point,
 } from './model'
@@ -56,6 +57,7 @@ export const choices: Record<string, string[][]> = {
     ['toggle', '切换'],
   ],
   wall: [
+    ['selectLayer', '选择墙体'],
     ['wall', '墙体'],
     ['wallPath', '连续画墙'],
     ['door', '门'],
@@ -64,6 +66,7 @@ export const choices: Record<string, string[][]> = {
     ['erase', '移除'],
   ],
   light: [
+    ['selectLayer', '选择光源'],
     ['light', '光源'],
     ['toggle', '开关'],
     ['erase', '移除'],
@@ -79,6 +82,7 @@ export const choices: Record<string, string[][]> = {
   ],
 }
 export const toolIcons: Record<string, string> = {
+  selectLayer: 'mouse-pointer-2',
   brush: 'pencil', paint: 'paintbrush', line: 'slash', arrow: 'arrow-up-right', rect: 'square',
   circle: 'circle', triangle: 'triangle', polygon: 'octagon', text: 'type', note: 'sticky-note',
   erase: 'eraser', moveMark: 'mouse-pointer-2', cone: 'cone', ring: 'circle-dot', beam: 'rectangle-horizontal',
@@ -98,6 +102,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   const over = reactive<Overlay>({
     layer: 'play',
     selected: [],
+    layerIds: [],
     pending: [],
     drag: {},
     measure: [],
@@ -126,6 +131,29 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     blend: false,
   })
   const selected = computed(() => state.value?.scene.pieces.filter((t) => over.selected.includes(t.id)) || [])
+  const additive = ref(false), boxMode = ref(false)
+  const layerMarks = computed(() => mode.value === 'selectLayer' && gm.value
+    ? state.value!.scene.marks.filter(m => inLayer(m, tool.value)) : [])
+  const layerSelection = computed(() => {
+    const ids = new Set(over.layerIds)
+    return layerMarks.value.filter(m => ids.has(m.id))
+  })
+  function batchMarks(change: LayerChange, list = layerSelection.value) {
+    if (!gm.value || !list.length || mode.value !== 'selectLayer') return
+    if ('move' in change && !change.move.x && !change.move.y) return
+    const items = list.map(({ id, version }) => ({ id, version }))
+    return update({ op: 'batchMarks', layer: tool.value, items, change })
+  }
+  function layerTarget(p: Point, touch: boolean) {
+    const single = layerSelection.value.length === 1 ? layerSelection.value[0] : undefined
+    const hit = layerHit(layerMarks.value, p, cam.z, touch)
+    if (single && !(hit?.kind === 'light')) {
+      const handle = single.points.findIndex((q, i) =>
+        (single.kind !== 'light' || i === 1) && distance(p, q) * cam.z <= (touch ? 16 : 8))
+      if (handle >= 0) return { hit: single, handle }
+    }
+    return { hit, handle: -1 }
+  }
   const marks = computed(() => effectiveMarks(state.value?.scene.marks || [], over))
   const selectedMark = computed(() => over.editing || (over.selectedMark?.startsWith('~')
     ? undefined : marks.value.find(m => m.id === over.selectedMark)))
@@ -191,6 +219,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   function locate(id: string) {
     const p = state.value?.scene.pieces.find((t) => t.id === id)
     if (p) {
+      if (mode.value === 'selectLayer') choose('select')
       over.selectedMark = undefined
       menu.value = undefined
       over.selected = [p.id]
@@ -294,6 +323,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     gesture = null
     over.drag = {}
     over.box = undefined
+    over.layerDraft = undefined
     over.draft = undefined
     over.style = undefined
     over.measure = []
@@ -318,7 +348,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     }
     return result
   }
-  function choose(name: string, sub = name) {
+  function choose(name: string, sub = name === 'wall' || name === 'light' ? 'selectLayer' : name) {
     if (tool.value === 'weather' && name !== 'weather' && weatherDirty() && !discard) {
       discard = true
       clearTimeout(discardTimer)
@@ -330,6 +360,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     finishCaption()
     finishText()
     cancel()
+    over.layerIds = []
+    additive.value = boxMode.value = false
     over.selectedMark = undefined
     if (name !== 'select') over.selected = []
     if (tool.value !== name) {
@@ -469,6 +501,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       finish()
       return
     }
+    if (over.layer !== 'play') return
     const client = { x: e.clientX, y: e.clientY }
     const hit = tokenHit(world(client))
     if (hit) quick(client, hit)
@@ -556,6 +589,21 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       over.selectedMark = undefined
     }
     if (tool.value === 'cone' && mode.value !== 'moveMark') over.selectedMark = undefined
+    const add = additive.value || e.shiftKey || e.metaKey || e.ctrlKey
+    const touch = e.pointerType === 'touch'
+    if (mode.value === 'selectLayer') {
+      const { hit, handle } = layerTarget(point, touch)
+      if (!hit) {
+        gesture = { ...start, kind: touch && !boxMode.value ? 'pan' : 'box', layer: true, add }
+      } else if (add) {
+        over.layerIds = over.layerIds.includes(hit.id)
+          ? over.layerIds.filter(id => id !== hit.id) : [...over.layerIds, hit.id]
+      } else {
+        if (!over.layerIds.includes(hit.id)) over.layerIds = [hit.id]
+        gesture = { ...start, kind: 'layerMove', handle, hit, marks: layerSelection.value }
+      }
+      return
+    }
     if (mode.value === 'select') {
       const corner = handleAt(world(client))
       if (!corner) {
@@ -570,7 +618,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       const t = corner ? selected.value[0] : hit?.t
       over.selectedMark = undefined
       if (t) {
-        if (e.shiftKey || e.metaKey || e.ctrlKey) {
+        if (add) {
           over.selected = over.selected.includes(t.id)
             ? over.selected.filter((id) => id !== t.id)
             : [...over.selected, t.id]
@@ -589,7 +637,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
         if (!gm.value && selected.value.some((t) => t.locked)) return
         const items = selected.value.map(({ id, x, y, version }) => ({ id, x, y, version }))
         const paths = items.map(({ x, y }) => [{ x, y }])
-        const g = (gesture = { ...start, items, paths, freeMove: false, corner, size: t.size, kind: 'token', id: `${Date.now()}:${e.pointerId}`, lock: Promise.resolve(false) } as any)
+        const g = (gesture = { ...start, items, paths, freeMove: false, corner, tokenId: t.id, size: t.size, kind: 'token', id: `${Date.now()}:${e.pointerId}`, lock: Promise.resolve(false) } as any)
         g.lock = call({ op: 'lock', items, gesture: g.id })
           .then(() => {
             g.ready = true
@@ -603,10 +651,9 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
             return false
           })
       } else {
-        over.selected = []
-        const m = drawingAt(world(client))
+        const m = !add && !boxMode.value && drawingAt(world(client))
         if (m) return pick(m)
-        gesture = { ...start, kind: e.pointerType === 'touch' ? 'pan' : 'box' }
+        gesture = { ...start, kind: touch && !boxMode.value ? 'pan' : 'box', add, tokens: true }
       }
       return
     }
@@ -701,6 +748,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
           : undefined
       over.hoverDoor = door?.id
       canvas.value!.style.cursor =
+        mode.value === 'selectLayer' ? (layerTarget(wp, false).hit ? 'grab' : 'default') :
         index === 4
           ? 'grab'
           : corner
@@ -721,6 +769,17 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     }
     const dx = p.x - g.p.x,
       dy = p.y - g.p.y
+    if (g.kind === 'layerMove') {
+      if (!g.moved) return
+      const change: LayerChange = g.handle < 0
+        ? { move: groupDelta(g.marks, { x: dx, y: dy }, state.value.board) }
+        : g.hit.kind === 'light'
+          ? { radius: Math.max(0.01, distance(g.hit.points[0], p)) }
+          : { endpoint: g.handle, point: p }
+      g.change = change
+      over.layerDraft = g.marks.map((m: Mark) => ({ ...m, points: transformedPoints(m, change) }))
+      return
+    }
     if (g.kind === 'moveMark' && over.draft) {
       if (g.moved) over.draft = transformMark(g.mark, g.p, world(client), g.handle, state.value.board, e.shiftKey)
       return
@@ -878,6 +937,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     gesture = null
     if (g.kind === 'pan') {
       if (g.right && !g.moved) context(e)
+      if (!g.moved && !g.add && g.layer) over.layerIds = []
+      if (!g.moved && !g.add && g.tokens) over.selected = []
       return
     }
     const p = position(e)
@@ -887,10 +948,26 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       if (!g.moved) quick(g.client, g.hit, true)
     } else if (g.kind === 'token') {
       release(g)
+      if (!g.corner) over.selected = [g.tokenId]
+    } else if (g.kind === 'layerMove') {
+      if (!g.moved) over.layerIds = [g.hit.id]
+      else if (g.change) {
+        const preview = over.layerDraft
+        await batchMarks(g.change, g.marks)
+        if (preview === over.layerDraft) over.layerDraft = undefined
+      }
+      return
     } else if (g.kind === 'box') {
-      over.selected = state.value.scene.pieces
-        .filter((t) => (t.x - p.x) * (t.x - g.p.x) <= 0 && (t.y - p.y) * (t.y - g.p.y) <= 0)
-        .map((t) => t.id)
+      const key: 'layerIds' | 'selected' = g.layer ? 'layerIds' : 'selected'
+      const ids = new Set(g.add ? over[key] : [])
+      if (g.moved && g.layer) {
+        for (const m of layerMarks.value) {
+          if (inside(m.points[0], g.p, p) && (m.kind === 'light' || inside(m.points[1], g.p, p))) ids.add(m.id)
+        }
+      } else if (g.moved) {
+        for (const t of state.value.scene.pieces) if (inside(t, g.p, p)) ids.add(t.id)
+      }
+      over[key] = [...ids]
     } else if (g.kind === 'calibrate') {
       over.grid = {
         ...grid.value,
@@ -932,6 +1009,11 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     }
     if (e.key === 'Escape') {
       if (over.editing) return finishText(true)
+      if (gesture) return cancel()
+      if (over.layerIds.length) {
+        over.layerIds = []
+        return
+      }
       choose('select')
       over.selected = []
       return
@@ -948,11 +1030,26 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       return
     }
     if (state.value.preview || !state.value.canEdit) return
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && ['select', 'selectLayer'].includes(mode.value)) {
+      e.preventDefault()
+      if (mode.value === 'selectLayer') over.layerIds = layerMarks.value.map(m => m.id)
+      else {
+        over.selectedMark = undefined
+        over.selected = state.value.scene.pieces.map(t => t.id)
+      }
+      return
+    }
     if (shortcuts.undo(e) || shortcuts.redo(e)) {
       e.preventDefault()
       void update({ op: shortcuts.undo(e) ? 'undo' : 'redo' })
       return
     }
+    if (mode.value === 'selectLayer' && shortcuts.delete(e)) {
+      e.preventDefault()
+      if (!gesture && !e.repeat) void batchMarks({ remove: true })
+      return
+    }
+    if (mode.value === 'selectLayer' && (shortcuts.copy(e) || shortcuts.paste(e))) return
     if (shortcuts.copy(e)) {
       clipboard = selected.value.map((t) => t.id)
       return
@@ -1047,6 +1144,10 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       return
     }
     const ids = new Set(v.scene.pieces.map((p) => p.id))
+    if (over.layerIds.length) {
+      const available = new Set(layerMarks.value.map(m => m.id))
+      over.layerIds = over.layerIds.filter(id => available.has(id))
+    }
     over.selected = over.selected.filter((id) => ids.has(id))
     if (menu.value?.tokens.some(t => !ids.has(t.id))) menu.value = undefined
     if (draft.value && !ids.has(draft.value.id)) {
@@ -1073,6 +1174,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       writes.clear()
       panel.value = ''
       over.selected = []
+      over.layerIds = []
+      additive.value = boxMode.value = false
       tool.value = mode.value = 'select'
       over.grid = undefined
       over.weather = undefined
@@ -1113,6 +1216,10 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     changeStyle,
     ink,
     selected,
+    layerSelection,
+    batchMarks,
+    additive,
+    boxMode,
     grid,
     openForm,
     editCaption,

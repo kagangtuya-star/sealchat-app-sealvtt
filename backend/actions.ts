@@ -24,6 +24,8 @@ import {
   type Weather,
 } from '../src/model.ts'
 import { sight } from './sight.ts'
+import { maxGeometry } from '../src/geometry.ts'
+import { groupDelta, inLayer, transformedPoints, type LayerChange } from '../src/layerSelection.ts'
 import { doorMidpoint, pathBlocked, waypointsBlocked } from '../src/collision.ts'
 
 export function requireThat(ok: unknown, code = 'INVALID_PARAMS', message = '参数无效'): asserts ok {
@@ -234,6 +236,46 @@ function mark(input: Mark, board: Board, gm: boolean, previous?: Mark): Mark {
     version: (previous?.version || 0) + 1,
   }
 }
+function editLayer(scene: Scene, board: Board, input: any) {
+  const layer = one(input.layer, ['wall', 'light'])
+  const { items, change } = input
+  requireThat(Array.isArray(items) && items.length && items.length <= maxGeometry)
+  const byId = new Map(scene.marks.map(m => [m.id, m]))
+  const selected = new Map<string, Mark>()
+  for (const item of items) {
+    const m = byId.get(item?.id)
+    fresh(m && m.version === item.version)
+    requireThat(m && !selected.has(m.id) && inLayer(m, layer))
+    selected.set(m.id, m)
+  }
+  requireThat(change && typeof change === 'object')
+  const light = layer === 'light'
+  let patch: LayerChange
+  if (change.remove === true) {
+    scene.marks = scene.marks.filter(m => !selected.has(m.id))
+    return
+  } else if (change.move) {
+    const x = num(change.move.x, -board.width, board.width)
+    const y = num(change.move.y, -board.height, board.height)
+    const move = groupDelta([...selected.values()], { x, y }, board)
+    requireThat(move.x === x && move.y === y)
+    patch = { move }
+  } else if (change.endpoint !== undefined) {
+    requireThat(!light && selected.size === 1 && [0, 1].includes(change.endpoint))
+    patch = { endpoint: change.endpoint, point: point(change.point, board) }
+  } else if (typeof change.open === 'boolean') patch = { open: change.open }
+  else if (light && change.color) patch = { color: color(change.color) }
+  else if (light) patch = { radius: num(change.radius, 0.01, 10000 * scene.grid.size) }
+  else patch = { kind: one(change.kind, walls) }
+
+  scene.marks = scene.marks.map(m => {
+    if (!selected.has(m.id)) return m
+    const points = transformedPoints(m, patch)
+    if ('endpoint' in patch) requireThat(points[0].x !== points[1].x || points[0].y !== points[1].y)
+    const fields = points === m.points ? patch : { points }
+    return { ...m, ...fields, version: m.version + 1 }
+  })
+}
 export function manageBattle(scene: Scene, input: any) {
   const b = scene.battle
   const token = (id: string) => {
@@ -331,6 +373,10 @@ export function edit(
   priorView?: ReturnType<typeof sight>,
 ) {
   const { op } = input
+  if (op === 'batchMarks') {
+    allow(gm)
+    return editLayer(scene, board, input)
+  }
   if (op === 'walls') {
     allow(gm)
     requireThat(Array.isArray(input.items) && input.items.length > 0 && input.items.length <= 350)

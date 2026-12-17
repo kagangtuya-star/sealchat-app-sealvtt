@@ -37,6 +37,8 @@ type Ctx = CanvasRenderingContext2D
 export type Overlay = {
   layer?: Layer
   selected: string[]
+  layerIds: string[]
+  layerDraft?: Mark[]
   selectedMark?: string
   handles?: boolean
   drag: Record<string, Point & { size?: number }>
@@ -269,8 +271,9 @@ function drawMark(c: Ctx, m: Mark, z: number, hit?: Point) {
   c.restore()
 }
 export function effectiveMarks(marks: Mark[], over: Overlay) {
-  if (!over.pending.length && !over.style && !over.draft) return marks
+  if (!over.pending.length && !over.style && !over.draft && !over.layerDraft) return marks
   const items = new Map(marks.map(m => [m.id, m]))
+  for (const m of over.layerDraft || []) items.set(m.id, m)
   for (const m of [...over.pending, over.style, over.draft]) if (m) items.set(m.id, m)
   return [...items.values()]
 }
@@ -417,13 +420,22 @@ function drawDoorControl(c: Ctx, door: DoorView, z: number, hovered: boolean) {
   c.stroke(iconPath(door.open ? 'door-open' : 'door-closed'))
   c.restore()
 }
-function drawLightControl(c: Ctx, m: Mark, z: number) {
+function controlPoint(c: Ctx, p: Point, z: number) {
+  c.beginPath()
+  c.arc(p.x, p.y, 4 / z, 0, Math.PI * 2)
+  c.fillStyle = '#a1ffe4'
+  c.strokeStyle = '#142824'
+  c.lineWidth = 1.5 / z
+  c.fill()
+  c.stroke()
+}
+function drawLightControl(c: Ctx, m: Mark, z: number, selected: boolean, single: boolean) {
   const [a, b = a] = m.points
   const r = distance(a, b)
   c.save()
   if (r > 1) {
-    c.strokeStyle = m.open ? '#8ea09c' : m.color
-    c.globalAlpha = m.open ? 0.35 : 0.65
+    c.strokeStyle = selected ? '#88f7dd' : m.open ? '#8ea09c' : m.color
+    c.globalAlpha = selected ? 1 : m.open ? 0.35 : 0.65
     c.lineWidth = 1.4 / z
     c.setLineDash([6 / z, 5 / z])
     c.beginPath()
@@ -438,6 +450,12 @@ function drawLightControl(c: Ctx, m: Mark, z: number) {
     c.stroke()
   }
   c.setLineDash([])
+  if (selected) {
+    c.beginPath()
+    c.arc(a.x, a.y, 15 / z, 0, Math.PI * 2)
+    selectionStroke(c, z)
+    if (single) controlPoint(c, b, z)
+  }
   c.globalAlpha = m.open ? 0.55 : 1
   c.translate(a.x, a.y)
   c.scale(1 / z, 1 / z)
@@ -462,6 +480,19 @@ function drawLightControl(c: Ctx, m: Mark, z: number) {
     c.lineWidth = 2.4
     c.stroke()
   }
+  c.restore()
+}
+function selectionStroke(c: Ctx, z: number) {
+  c.save()
+  c.globalAlpha = 1
+  c.strokeStyle = '#102421cb'
+  c.lineWidth = 4 / z
+  c.stroke()
+  c.strokeStyle = '#88f7dd'
+  c.shadowColor = '#88f7dd66'
+  c.shadowBlur = 5
+  c.lineWidth = 2 / z
+  c.stroke()
   c.restore()
 }
 function drawPiece(
@@ -526,13 +557,24 @@ function drawPiece(
   if (active) {
     c.strokeStyle = '#ffce61'
     c.lineWidth = 2 / z
-    if (selected) c.setLineDash([6 / z, 4 / z])
     c.beginPath()
     c.arc(0, 0, r + (t.ring === 'double' ? 7 : 5) / z, 0, Math.PI * 2)
     c.stroke()
     c.setLineDash([])
   }
   c.restore()
+  if (selected || over.hover === t.id) {
+    const aspect = t.aspect || 1
+    const gap = ((active ? 9 : 3) + (t.ring === 'double' ? 3 : t.ring && t.ring !== 'none' ? 1 : 0)) / z
+    c.beginPath()
+    c.ellipse(0, 0, r * Math.min(1, aspect) + gap, r / Math.max(1, aspect) + gap, 0, 0, Math.PI * 2)
+    if (selected) selectionStroke(c, z)
+    else {
+      c.strokeStyle = '#cbfff1aa'
+      c.lineWidth = 1 / z
+      c.stroke()
+    }
+  }
   c.scale(1 / z, 1 / z)
   const statuses = t.effects || []
   statuses.forEach((key, i) => {
@@ -807,7 +849,18 @@ export function render(
   if (gm && layer === 'fog') {
     for (const m of marks) if (fogs.includes(m.kind)) drawMark(c, m, z)
   } else if (gm && layer === 'wall') {
+    const ids = new Set(over.layerIds)
+    const selected = marks.filter(m => ids.has(m.id))
+    c.save()
+    c.strokeStyle = '#88f7ddbd'
+    c.lineWidth = 10 / z
+    c.lineCap = 'round'
+    c.beginPath()
+    for (const m of selected) path(c, m.points)
+    c.stroke()
     for (const m of marks) if (walls.includes(m.kind)) drawMark(c, m, z)
+    for (const m of selected) for (const p of m.points) controlPoint(c, p, z)
+    c.restore()
     if (over.draft?.kind === 'wall') {
       c.save()
       c.strokeStyle = '#182623'
@@ -822,7 +875,8 @@ export function render(
       c.restore()
     }
   } else if (gm && layer === 'light') {
-    for (const m of marks) if (m.kind === 'light') drawLightControl(c, m, z)
+    const ids = new Set(over.layerIds)
+    for (const m of marks) if (m.kind === 'light') drawLightControl(c, m, z, ids.has(m.id), ids.size === 1)
   }
   // Interactive door controls on the play layer (all doors for GM, visible doors for players if allowed).
   for (const door of interactiveDoors(s, layer))

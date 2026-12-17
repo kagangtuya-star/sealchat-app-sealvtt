@@ -84,6 +84,20 @@ try {
   assert.equal((await gm('read')).scene.marks.filter(m => m.kind === 'wall').length, 1)
   await gm('undo')
   assert.deepEqual((await gm('read')).scene.marks, added.scene.marks)
+  const batchWalls = { layer: 'wall', change: { kind: 'window' },
+    items: added.scene.marks.slice(-2).map(({ id, version }) => ({ id, version })) }
+  await assert.rejects(player('batchMarks', batchWalls), denied)
+  await gm('batchMarks', batchWalls)
+  const windows = (await gm('read')).scene.marks
+  assert.ok(windows.slice(-2).every(m => m.kind === 'window'))
+  await gm('undo')
+  assert.deepEqual((await gm('read')).scene.marks, added.scene.marks)
+  await gm('redo')
+  assert.deepEqual((await gm('read')).scene.marks, windows)
+  await gm('undo')
+  await gm('batchMarks', { ...batchWalls, items: batchWalls.items.slice(0, 1), change: { remove: true } })
+  await gm('undo')
+  assert.deepEqual((await gm('read')).scene.marks, added.scene.marks)
   await gm('undo')
   assert.deepEqual((await gm('read')).scene.marks, prior.scene.marks)
   const note = {

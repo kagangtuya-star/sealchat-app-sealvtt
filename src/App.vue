@@ -21,7 +21,7 @@ import TokenHud from './TokenHud.vue'
 import TurnMarker from './TurnMarker.vue'
 import WeatherStrip from './WeatherStrip.vue'
 import Notebook from './Notebook.vue'
-import { defaultMoveSpeed, weatherPresetGroups, weatherPresets, weatherSeed } from './model'
+import { defaultMoveSpeed, distance, weatherPresetGroups, weatherPresets, weatherSeed, type Mark } from './model'
 import { weatherEngine, type WeatherPrefs } from './weather'
 import { tooltips } from './tooltip'
 const api = connection()
@@ -41,6 +41,10 @@ const {
   changeStyle,
   ink,
   selected,
+  layerSelection,
+  batchMarks,
+  additive,
+  boxMode,
   grid,
   openForm,
   editCaption,
@@ -69,6 +73,20 @@ const {
   cancelPointer,
 } = interaction(api, canvas)
 const scene = computed(() => state.value!.scene)
+const touchControls = computed(() => compact.value || navigator.maxTouchPoints > 0)
+function common<T>(get: (m: Mark) => T) {
+  const values = layerSelection.value.map(get)
+  return values.every(v => v === values[0]) ? values[0] : undefined
+}
+const layerKind = computed(() => common(m => m.kind))
+const layerColor = computed(() => common(m => m.color))
+const layerOpen = computed(() => common(m => m.open))
+const radius = computed(() => common(m => +(distance(m.points[0], m.points[1]) / grid.value.size).toFixed(3)))
+function setRadius(e: Event) {
+  const input = e.target as HTMLInputElement
+  if (input.value && input.validity.valid) void batchMarks({ radius: input.valueAsNumber * grid.value.size })
+  else input.value = String(radius.value ?? '')
+}
 const sourceAsset = computed(() => state.value?.catalog.assets.find(a => a.id === draft.value?.asset))
 const templateMode = ref<'' | 'update' | 'copy'>('')
 watch(panel, () => { templateMode.value = '' })
@@ -292,7 +310,7 @@ onBeforeUnmount(api.stop)
       v-show="state"
       ref="canvas"
       aria-label="地图画布"
-      :class="{ pan: tool === 'pan', draw: tool !== 'select' && tool !== 'pan', hover: over.hover }"
+      :class="{ pan: tool === 'pan', draw: tool !== 'select' && tool !== 'pan' && mode !== 'selectLayer', hover: over.hover }"
       @pointerdown="down"
       @pointermove="move"
       @pointerup="up"
@@ -395,6 +413,12 @@ onBeforeUnmount(api.stop)
           <Icon v-if="!bars.left" :name="currentTool[1]" />
           <Icon :name="bars.left ? 'chevron-left' : 'chevron-right'" :size="14" />
         </button>
+        <template v-if="touchControls && (mode === 'select' || mode === 'selectLayer') && (!compact || !bars.left)">
+          <button title="追加选择" aria-label="追加选择" :aria-pressed="additive" :class="{ active: additive }"
+            @click="additive = !additive"><Icon name="lasso-select" /></button>
+          <button title="框选" aria-label="框选" :aria-pressed="boxMode" :class="{ active: boxMode }"
+            @click="boxMode = !boxMode"><Icon name="square-dashed" /></button>
+        </template>
         <div v-if="bars.left" class="tool-list">
           <button
             v-for="[id, icon, label] in visibleTools"
@@ -413,9 +437,36 @@ onBeforeUnmount(api.stop)
       </nav>
       <MapText v-if="over.editing" :mark="over.editing" :cam="cam"
         @text="over.editing.text = $event" @finish="finishText" />
-      <ToolStrip v-if="floating && !state.preview" :tool="tool" :mode="mode"
+      <ToolStrip v-if="floating && !state.preview" :tool="tool" :mode="mode" :layer-selected="!!layerSelection.length"
         :selected="!!selectedMark" :combat="!!scene.battle.ids.length" :compact="compact" @choose="options"
         @close="choose('select')" @remove="deleteMark" @finish="finish">
+        <template #selection>
+          <div v-if="layerSelection.length" class="layer-selection">
+            <span>已选 {{ layerSelection.length }}</span>
+            <select v-if="tool === 'wall'" aria-label="墙体类型" :value="layerKind ?? ''"
+              @change="batchMarks({ kind: ($event.target as HTMLSelectElement).value })">
+              <option disabled value="">混合类型</option>
+              <option value="wall">墙体</option>
+              <option value="door">门</option>
+              <option value="window">窗</option>
+            </select>
+            <template v-else>
+              <label class="picker" :style="{ background: layerColor }" :title="layerColor || '混合颜色'">
+                <Icon v-if="!layerColor" name="pipette" :size="16" />
+                <input type="color" aria-label="光源颜色" :value="layerColor || '#ffffff'"
+                  @change="batchMarks({ color: ($event.target as HTMLInputElement).value })" />
+              </label>
+              <label>半径<input aria-label="光源半径（格）" type="number" step="any" min="0.01" max="10000"
+                :value="radius ?? ''" placeholder="—" @keydown.enter="($event.target as HTMLInputElement).blur()"
+                @change="setRadius" />格</label>
+            </template>
+            <button v-for="open in [tool === 'wall', tool !== 'wall']" :key="String(open)"
+              :class="{ active: layerOpen === open }" :aria-pressed="layerOpen === open"
+              @click="layerOpen !== open && batchMarks({ open })">{{ tool === 'light' ? (open ? '熄灭' : '点亮') : (open ? '开启' : '关闭') }}</button>
+            <button class="danger" title="删除所选对象" aria-label="删除所选对象"
+              @click="batchMarks({ remove: true })"><Icon name="trash-2" :size="16" /></button>
+          </div>
+        </template>
         <template #actions>
           <input v-if="captionField && !over.editing" :key="selectedMark?.id || 'next'" class="template-label"
             maxlength="32" :placeholder="selectedMark ? '模板标签' : '标签（绘制前填写）'"
@@ -508,7 +559,7 @@ onBeforeUnmount(api.stop)
             <output>{{ over.grid.moveSpeed ?? defaultMoveSpeed }} 格/秒</output>
           </label>
         </template>
-        <div v-if="selectedMark || ['brush', 'cone', 'light'].includes(tool)" class="swatches">
+        <div v-if="selectedMark || ['brush', 'cone'].includes(tool) || mode === 'light'" class="swatches">
           <button v-for="color in colors" :key="color" :title="color" :aria-label="color"
             :style="{ background: color }" :class="{ chosen: color === style.color }"
             @click="changeStyle({ color })" />

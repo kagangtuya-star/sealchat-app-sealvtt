@@ -128,7 +128,7 @@ async function store(doc: Doc<Stored>, scene: Scene) {
 }
 
 type Lease = { user: string; until: number; gesture?: string; pose?: Point; validPose?: Point; revision?: number; at?: number }
-type Change = { id: string; before?: Piece | Mark; after?: Piece | Mark; path?: Point[] }
+type Change = { id: string; before?: Piece | Mark; after?: Piece | Mark; path?: Point[]; removedAt?: number }
 type History = { changes: Change[]; key: 'marks' | 'pieces' }
 type Snapshot = {
   revision: number
@@ -173,9 +173,12 @@ function changes(old: Scene, scene: Scene, key: History['key'], paths: Map<strin
   const ids = Array.from(new Set([...before.keys(), ...after.keys()]))
   return {
     key,
-    changes: ids
-      .filter((id) => before.get(id)?.version !== after.get(id)?.version)
-      .map((id) => ({ id, before: before.get(id), after: after.get(id), path: paths.get(id) })),
+    changes: ids.flatMap((id, index) => {
+      if (before.get(id)?.version === after.get(id)?.version) return []
+      // IDs from the original scene come first, in their original stacking order.
+      const removedAt = key === 'marks' && !after.has(id) ? index : undefined
+      return [{ id, before: before.get(id), after: after.get(id), path: paths.get(id), removedAt }]
+    }),
   }
 }
 function restore(
@@ -208,7 +211,7 @@ function restore(
     if (!replacement) fresh(!scene.battle.ids.includes(c.id))
     if (existing && replacement) list[list.indexOf(existing)] = clone(replacement)
     else if (existing) list.splice(list.indexOf(existing), 1)
-    else if (replacement) list.push(clone(replacement))
+    else if (replacement) list.splice(undo ? c.removedAt ?? list.length : list.length, 0, clone(replacement))
   }
 }
 async function storeSeed(id: string, scene: Scene) {
@@ -610,8 +613,8 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   room.previous = snapshot
   room.current = { revision, scene, projected }
   if (undo || op === 'redo') (undo ? history.redo : history.undo).push(from.pop()!)
-  else if (['spawn', 'batch', 'draw', 'walls'].includes(op)) {
-    const delta = changes(old, scene, op === 'draw' || op === 'walls' ? 'marks' : 'pieces', paths)
+  else if (['spawn', 'batch', 'draw', 'walls', 'batchMarks'].includes(op)) {
+    const delta = changes(old, scene, op === 'spawn' || op === 'batch' ? 'pieces' : 'marks', paths)
     history.undo.push(delta)
     if (history.undo.length > 32) history.undo.shift()
     history.redo = []

@@ -4,7 +4,7 @@ import { choices, toolIcons, tools } from './interaction'
 import { clamp } from './model'
 import Icon from './Icon.vue'
 
-const props = defineProps<{ tool: string; mode: string; selected: boolean; combat: boolean; compact: boolean }>()
+const props = defineProps<{ tool: string; mode: string; selected: boolean; layerSelected: boolean; combat: boolean; compact: boolean }>()
 defineEmits(['choose', 'close', 'remove', 'finish'])
 const strip = ref<HTMLElement>()
 const expanded = ref(!props.compact)
@@ -31,6 +31,7 @@ function start(e: PointerEvent) {
   ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
 }
 watch(() => [props.tool, props.selected, props.compact], () => { expanded.value = !props.compact })
+watch(() => props.layerSelected, selected => { if (selected) expanded.value = false })
 const observer = new ResizeObserver(constrain)
 onMounted(() => {
   observer.observe(strip.value!)
@@ -43,7 +44,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section ref="strip" class="float strip" :class="{ placed: position, 'below-combat': combat, drawing: tool === 'brush' }" :style="position">
+  <section ref="strip" class="float strip" :class="{ placed: position, 'below-combat': combat, drawing: tool === 'brush', walls: tool === 'wall' }" :style="position">
     <div class="row">
       <button class="grip" title="移动工具条" aria-label="移动工具条" @pointerdown="start"
         @pointermove="drag && place($event.clientX - drag.dx, $event.clientY - drag.dy)"
@@ -66,6 +67,7 @@ onBeforeUnmount(() => {
         :aria-expanded="expanded" @click="expanded = !expanded"><Icon name="sliders-horizontal" :size="16" /></button>
       <button title="关闭工具" aria-label="关闭工具" @click="$emit('close')"><Icon name="x" :size="16" /></button>
     </div>
+    <slot name="selection" />
     <div v-if="settings && expanded" class="strip-settings"><slot /></div>
   </section>
 </template>
@@ -117,6 +119,7 @@ onBeforeUnmount(() => {
   .strip button { width: 30px; }
 }
 @media (max-width: 635px) {
+  .walls .strip-options { flex: 1 1 100%; order: 1; }
   .strip button { width: 28px; }
   .drawing .strip-options { display: grid; grid-template-columns: repeat(6, 1fr); justify-items: center; }
   .strip-settings { gap: 3px 6px; padding-inline: 0; }
