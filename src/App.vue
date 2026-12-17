@@ -42,6 +42,7 @@ const {
   ink,
   selected,
   layerSelection,
+  linkEnds,
   batchMarks,
   additive,
   boxMode,
@@ -82,9 +83,15 @@ const layerKind = computed(() => common(m => m.kind))
 const layerColor = computed(() => common(m => m.color))
 const layerOpen = computed(() => common(m => m.open))
 const radius = computed(() => common(m => +(distance(m.points[0], m.points[1]) / grid.value.size).toFixed(3)))
+const proportional = ref(false)
+watch(mode, () => { proportional.value = false })
 function setRadius(e: Event) {
   const input = e.target as HTMLInputElement
-  if (input.value && input.validity.valid) void batchMarks({ radius: input.valueAsNumber * grid.value.size })
+  if (proportional.value) {
+    if (input.value && input.validity.valid && input.valueAsNumber !== 100)
+      void batchMarks({ scale: input.valueAsNumber / 100 })
+    input.value = '100'
+  } else if (input.value && input.validity.valid) void batchMarks({ radius: input.valueAsNumber * grid.value.size })
   else input.value = String(radius.value ?? '')
 }
 const sourceAsset = computed(() => state.value?.catalog.assets.find(a => a.id === draft.value?.asset))
@@ -450,15 +457,25 @@ onBeforeUnmount(api.stop)
               <option value="door">门</option>
               <option value="window">窗</option>
             </select>
-            <template v-else>
+            <button v-if="tool === 'wall' && layerSelection.length === 1" title="联动共用端点（Alt 临时分离）"
+              aria-label="联动共用端点" :aria-pressed="linkEnds" :class="{ active: linkEnds }"
+              @click="linkEnds = !linkEnds"><Icon name="link" :size="16" /></button>
+            <template v-if="tool === 'light'">
               <label class="picker" :style="{ background: layerColor }" :title="layerColor || '混合颜色'">
                 <Icon v-if="!layerColor" name="pipette" :size="16" />
                 <input type="color" aria-label="光源颜色" :value="layerColor || '#ffffff'"
                   @change="batchMarks({ color: ($event.target as HTMLInputElement).value })" />
               </label>
-              <label>半径<input aria-label="光源半径（格）" type="number" step="any" min="0.01" max="10000"
-                :value="radius ?? ''" placeholder="—" @keydown.enter="($event.target as HTMLInputElement).blur()"
-                @change="setRadius" />格</label>
+              <div class="radius-control">
+                <input :aria-label="proportional ? '光源半径缩放（%）' : '光源半径（格）'" type="number"
+                  step="any" :min="proportional ? 1 : 0.01" max="10000" :value="proportional ? 100 : radius ?? ''"
+                  placeholder="—" @focus="($event.target as HTMLInputElement).select()"
+                  @keydown.enter="($event.target as HTMLInputElement).blur()" @change="setRadius" />
+                <select v-model="proportional" aria-label="光源半径模式">
+                  <option :value="false">半径（格）</option>
+                  <option :value="true">缩放（%）</option>
+                </select>
+              </div>
             </template>
             <button v-for="open in [tool === 'wall', tool !== 'wall']" :key="String(open)"
               :class="{ active: layerOpen === open }" :aria-pressed="layerOpen === open"

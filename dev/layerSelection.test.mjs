@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { edit } from '../backend/actions.ts'
-import { groupDelta, inLayer, inside, layerHit } from '../src/layerSelection.ts'
+import { groupDelta, inLayer, inside, inSelectionBox, joinedWalls, layerHit } from '../src/layerSelection.ts'
 import { initialCatalog, initialScene } from '../src/model.ts'
 
 const catalog = initialCatalog()
@@ -10,6 +10,57 @@ const ids = marks => marks.map(({ id, version }) => ({ id, version }))
 function batch(scene, layer, items, change, gm = true) {
   edit(scene, board, catalog, gm, { op: 'batchMarks', layer, items, change }, () => false)
 }
+
+test('wall box direction distinguishes containment from crossing, including edge contact', () => {
+  const a = { x: 2, y: 2 }, b = { x: 8, y: 8 }
+  const segment = (x, y, u, v) => ({ kind: 'door', points: [{ x, y }, { x: u, y: v }] })
+  const through = segment(0, 4, 10, 4)
+  assert.equal(inSelectionBox(through, a, b), false)
+  assert.equal(inSelectionBox(through, b, a), true)
+  assert.equal(inSelectionBox(segment(2, 2, 8, 8), a, b), true)
+  assert.equal(inSelectionBox(segment(2, 0, 2, 10), b, a), true)
+  assert.equal(inSelectionBox(segment(0, 4, 4, 0), b, a), true)
+  assert.equal(inSelectionBox(segment(0, 3, 3, 0), b, a), false)
+  assert.equal(inSelectionBox({ ...through, kind: 'light' }, b, a), false)
+})
+
+test('shared wall endpoints move together unless detached; stale junctions and collapsed walls fail atomically', () => {
+  const scene = initialScene(board)
+  const [a, b] = scene.marks
+  const joint = a.points[1], point = { x: 400, y: 300 }
+  const door = { ...a, id: 'door', kind: 'door', points: [joint, { x: 50, y: 50 }] }
+  const near = { ...a, id: 'near', points: [a.points[0], { ...joint, x: joint.x + 0.01 }] }
+  scene.marks = [a, b, door, near, { ...a, kind: 'light', id: 'lamp' }]
+  const linked = joinedWalls(scene.marks, joint)
+  assert.deepEqual(linked, [a, b, door])
+  const before = structuredClone(scene.marks)
+  assert.throws(() => batch(scene, 'wall', ids([a, b]), { joint, point }), { code: 'REVISION_CONFLICT' })
+  assert.throws(() => batch(scene, 'wall', ids(linked), { joint, point: door.points[1] }), { code: 'INVALID_PARAMS' })
+  assert.deepEqual(scene.marks, before)
+  batch(scene, 'wall', ids(linked), { joint, point })
+  assert.deepEqual(scene.marks.map(m => m.points), [[a.points[0], point], [point, b.points[1]],
+    [point, door.points[1]], near.points, a.points])
+  batch(scene, 'wall', ids([scene.marks[0]]), { endpoint: 1, point: joint })
+  assert.deepEqual(scene.marks[0].points, a.points)
+  assert.deepEqual(scene.marks[1].points[0], point)
+})
+
+test('percentage scaling preserves different radii, orientation, beam and light state', () => {
+  const scene = initialScene(board)
+  const lights = scene.marks.filter(m => m.kind === 'light')
+  lights[0].open = true
+  lights[0].points[1].y += 10
+  const before = structuredClone(lights)
+  for (const scale of [0, -1, Infinity, 101]) assert.throws(() => batch(scene, 'light', ids(lights), { scale }))
+  assert.throws(() => batch(scene, 'wall', ids([scene.marks[0]]), { scale: 0.8 }))
+  batch(scene, 'light', ids(lights), { scale: 0.8 })
+  const after = scene.marks.filter(m => m.kind === 'light')
+  before.forEach((m, i) => {
+    const [a, b] = m.points
+    const end = { x: a.x + (b.x - a.x) * 0.8, y: a.y + (b.y - a.y) * 0.8 }
+    assert.deepEqual(after[i], { ...m, points: [a, end], version: m.version + 1 })
+  })
+})
 
 test('light selection uses centers, not overlapping illumination; hit tolerance is in screen pixels', () => {
   const lights = initialScene(board).marks.filter(m => inLayer(m, 'light'))

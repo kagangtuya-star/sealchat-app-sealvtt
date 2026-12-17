@@ -850,6 +850,7 @@ export function render(
     for (const m of marks) if (fogs.includes(m.kind)) drawMark(c, m, z)
   } else if (gm && layer === 'wall') {
     const ids = new Set(over.layerIds)
+    for (const m of over.layerDraft || []) ids.add(m.id)
     const selected = marks.filter(m => ids.has(m.id))
     c.save()
     c.strokeStyle = '#88f7ddbd'
@@ -908,11 +909,14 @@ export function render(
   }
   if (over.box) {
     const [a, b] = over.box
+    c.save()
+    if (layer === 'wall' && a.x > b.x) c.setLineDash([6 / z, 4 / z])
     c.strokeStyle = '#88f7dd'
     c.lineWidth = 1 / z
     c.fillStyle = '#69fbdf29'
     c.fillRect(a.x, a.y, b.x - a.x, b.y - a.y)
     c.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y)
+    c.restore()
   }
   for (const sig of [...over.live.signals, ...(over.local ? [over.local] : [])] as any[]) {
     if (sig.kind === 'focus' || sig.kind === 'thunder' || (sig.kind === 'cursor' && !over.cursors)) continue

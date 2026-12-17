@@ -420,6 +420,8 @@ i.offline {
 .layer-selection span { color: var(--mint); font-variant-numeric: tabular-nums; }
 .layer-selection label { gap: 4px; }
 .layer-selection select { width: 86px; }
+.radius-control { display: flex; align-items: center; gap: 3px; }
+.radius-control select { width: 94px; }
 .layer-selection .picker { height: 24px; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
 .layer-selection input[type=number] { width: 66px; }
 main.compact .layer-selection { gap: 3px; }

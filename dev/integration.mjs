@@ -87,6 +87,13 @@ try {
   const batchWalls = { layer: 'wall', change: { kind: 'window' },
     items: added.scene.marks.slice(-2).map(({ id, version }) => ({ id, version })) }
   await assert.rejects(player('batchMarks', batchWalls), denied)
+  const joint = { x: 20, y: 10 }, point = { x: 20, y: 30 }
+  await gm('batchMarks', { ...batchWalls, change: { joint, point } })
+  const connected = (await gm('read')).scene.marks.slice(-2)
+  assert.deepEqual(connected[0].points[1], point)
+  assert.deepEqual(connected[1].points[0], point)
+  await gm('undo')
+  assert.deepEqual((await gm('read')).scene.marks, added.scene.marks)
   await gm('batchMarks', batchWalls)
   const windows = (await gm('read')).scene.marks
   assert.ok(windows.slice(-2).every(m => m.kind === 'window'))

@@ -5,7 +5,7 @@ import { doorAt, effectiveMarks, hitDrawing, layerOf, pieceLayout, render, snap,
 import { corners, markHandle, transformMark } from './markGeometry'
 import { appendWaypoint, pathBlocked, resolveMove, wallColliders, type Waypoint } from './collision'
 import { wallCapacity } from './geometry'
-import { groupDelta, inLayer, inside, layerHit, transformedPoints, type LayerChange } from './layerSelection'
+import { groupDelta, inLayer, inside, inSelectionBox, joinedWalls, layerHit, transformedPoints, type LayerChange } from './layerSelection'
 import {
   clamp, defaultMoveSpeed, defaultWeather, distance, hits, isText, privileged, fogs, walls, type Collider, type Mark, type Piece, type Point,
 } from './model'
@@ -131,7 +131,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     blend: false,
   })
   const selected = computed(() => state.value?.scene.pieces.filter((t) => over.selected.includes(t.id)) || [])
-  const additive = ref(false), boxMode = ref(false)
+  const additive = ref(false), boxMode = ref(false), linkEnds = ref(true)
   const layerMarks = computed(() => mode.value === 'selectLayer' && gm.value
     ? state.value!.scene.marks.filter(m => inLayer(m, tool.value)) : [])
   const layerSelection = computed(() => {
@@ -600,7 +600,9 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
           ? over.layerIds.filter(id => id !== hit.id) : [...over.layerIds, hit.id]
       } else {
         if (!over.layerIds.includes(hit.id)) over.layerIds = [hit.id]
-        gesture = { ...start, kind: 'layerMove', handle, hit, marks: layerSelection.value }
+        const joint = handle >= 0 && hit.kind !== 'light' && linkEnds.value ? hit.points[handle] : undefined
+        const linked = joint && joinedWalls(layerMarks.value, joint)
+        gesture = { ...start, kind: 'layerMove', handle, hit, marks: layerSelection.value, joint, linked }
       }
       return
     }
@@ -721,6 +723,20 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     gesture = start
     over.draft = makeMark(p)
   }
+  function previewLayer(g: NonNullable<typeof gesture>, p: Point) {
+    const change: LayerChange = g.handle < 0
+      ? { move: groupDelta(g.marks, { x: p.x - g.p.x, y: p.y - g.p.y }, state.value!.board) }
+      : g.hit.kind === 'light'
+        ? { radius: Math.max(0.01, distance(g.hit.points[0], p)) }
+        : g.joint && !alt ? { joint: g.joint, point: p } : { endpoint: g.handle, point: p }
+    g.change = change
+    g.targetsForEdit = 'joint' in change ? g.linked : g.marks
+    over.layerDraft = g.targetsForEdit.map((m: Mark) => ({ ...m, points: transformedPoints(m, change) }))
+  }
+  function setAlt(pressed: boolean) {
+    alt = pressed
+    if (gesture?.joint && gesture.change) previewLayer(gesture, gesture.change.point)
+  }
   function move(e: PointerEvent) {
     if (!state.value) return
     alt = e.altKey
@@ -770,14 +786,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     const dx = p.x - g.p.x,
       dy = p.y - g.p.y
     if (g.kind === 'layerMove') {
-      if (!g.moved) return
-      const change: LayerChange = g.handle < 0
-        ? { move: groupDelta(g.marks, { x: dx, y: dy }, state.value.board) }
-        : g.hit.kind === 'light'
-          ? { radius: Math.max(0.01, distance(g.hit.points[0], p)) }
-          : { endpoint: g.handle, point: p }
-      g.change = change
-      over.layerDraft = g.marks.map((m: Mark) => ({ ...m, points: transformedPoints(m, change) }))
+      if (g.moved) previewLayer(g, p)
       return
     }
     if (g.kind === 'moveMark' && over.draft) {
@@ -953,7 +962,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       if (!g.moved) over.layerIds = [g.hit.id]
       else if (g.change) {
         const preview = over.layerDraft
-        await batchMarks(g.change, g.marks)
+        await batchMarks(g.change, g.targetsForEdit)
         if (preview === over.layerDraft) over.layerDraft = undefined
       }
       return
@@ -962,7 +971,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       const ids = new Set(g.add ? over[key] : [])
       if (g.moved && g.layer) {
         for (const m of layerMarks.value) {
-          if (inside(m.points[0], g.p, p) && (m.kind === 'light' || inside(m.points[1], g.p, p))) ids.add(m.id)
+          if (inSelectionBox(m, g.p, p)) ids.add(m.id)
         }
       } else if (g.moved) {
         for (const t of state.value.scene.pieces) if (inside(t, g.p, p)) ids.add(t.id)
@@ -989,7 +998,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     over.box = undefined
   }
   function key(e: KeyboardEvent) {
-    if (e.key === 'Alt') alt = true
+    if (e.key === 'Alt') setAlt(true)
     if (
       !state.value ||
       e.target instanceof HTMLInputElement ||
@@ -1109,11 +1118,11 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   }
   const keyUp = (e: KeyboardEvent) => {
     if (e.key === ' ') space = false
-    if (e.key === 'Alt') alt = false
+    if (e.key === 'Alt') setAlt(false)
   }
   const blur = () => {
     space = false
-    alt = false
+    setAlt(false)
   }
   const resize = () => {
     fit()
@@ -1217,6 +1226,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     ink,
     selected,
     layerSelection,
+    linkEnds,
     batchMarks,
     additive,
     boxMode,

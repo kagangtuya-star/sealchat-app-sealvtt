@@ -2,6 +2,7 @@ import {
   battle,
   clamp,
   defaultMoveSpeed,
+  distance,
   drawings,
   effects,
   fogs,
@@ -25,7 +26,7 @@ import {
 } from '../src/model.ts'
 import { sight } from './sight.ts'
 import { maxGeometry } from '../src/geometry.ts'
-import { groupDelta, inLayer, transformedPoints, type LayerChange } from '../src/layerSelection.ts'
+import { groupDelta, inLayer, joinedWalls, transformedPoints, type LayerChange } from '../src/layerSelection.ts'
 import { doorMidpoint, pathBlocked, waypointsBlocked } from '../src/collision.ts'
 
 export function requireThat(ok: unknown, code = 'INVALID_PARAMS', message = '参数无效'): asserts ok {
@@ -260,18 +261,28 @@ function editLayer(scene: Scene, board: Board, input: any) {
     const move = groupDelta([...selected.values()], { x, y }, board)
     requireThat(move.x === x && move.y === y)
     patch = { move }
+  } else if (change.joint) {
+    requireThat(!light)
+    const joint = point(change.joint, board)
+    const linked = joinedWalls(scene.marks, joint)
+    fresh(linked.length === selected.size && linked.every(m => selected.has(m.id)))
+    patch = { joint, point: point(change.point, board) }
   } else if (change.endpoint !== undefined) {
     requireThat(!light && selected.size === 1 && [0, 1].includes(change.endpoint))
     patch = { endpoint: change.endpoint, point: point(change.point, board) }
   } else if (typeof change.open === 'boolean') patch = { open: change.open }
   else if (light && change.color) patch = { color: color(change.color) }
+  else if (light && change.scale !== undefined) patch = { scale: num(change.scale, 0.01, 100) }
   else if (light) patch = { radius: num(change.radius, 0.01, 10000 * scene.grid.size) }
   else patch = { kind: one(change.kind, walls) }
 
   scene.marks = scene.marks.map(m => {
     if (!selected.has(m.id)) return m
     const points = transformedPoints(m, patch)
-    if ('endpoint' in patch) requireThat(points[0].x !== points[1].x || points[0].y !== points[1].y)
+    if ('endpoint' in patch || 'joint' in patch)
+      requireThat(points[0].x !== points[1].x || points[0].y !== points[1].y, 'INVALID_PARAMS', '墙段长度不能为零')
+    if ('scale' in patch)
+      requireThat(distance(points[0], points[1]) <= 10000 * scene.grid.size, 'INVALID_PARAMS', '光源半径不能超过 10000 格')
     const fields = points === m.points ? patch : { points }
     return { ...m, ...fields, version: m.version + 1 }
   })
