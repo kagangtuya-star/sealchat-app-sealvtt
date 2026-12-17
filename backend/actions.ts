@@ -26,6 +26,7 @@ import {
 } from '../src/model.ts'
 import { sight } from './sight.ts'
 import { maxGeometry } from '../src/geometry.ts'
+import { detectGaps, repairedMarks } from '../src/wallRepair.ts'
 import { groupDelta, inLayer, joinedWalls, transformedPoints, type LayerChange } from '../src/layerSelection.ts'
 import { doorMidpoint, pathBlocked, waypointsBlocked } from '../src/collision.ts'
 
@@ -384,6 +385,19 @@ export function edit(
   priorView?: ReturnType<typeof sight>,
 ) {
   const { op } = input
+  if (op === 'repairWalls') {
+    allow(gm)
+    const { keys, tees } = input
+    requireThat(Array.isArray(keys) && keys.length > 0 && keys.length <= maxGeometry * 2 && typeof tees === 'boolean')
+    const limit = num(input.limit, 0.1, 100)
+    const selected = new Set(keys)
+    const gaps = detectGaps(scene.marks, board, limit, tees).filter(g => selected.has(g.key))
+    fresh(gaps.length === keys.length && selected.size === keys.length)
+    const result = repairedMarks(scene.marks, gaps)
+    requireThat(result, 'INVALID_PARAMS', '接缝修复相互冲突，请分次愈合')
+    scene.marks = result
+    return
+  }
   if (op === 'batchMarks') {
     allow(gm)
     return editLayer(scene, board, input)

@@ -568,7 +568,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       menu.value = undefined
       return
     }
-    if (space || e.button === 1 || mode.value === 'pan' || state.value.preview || !state.value.canEdit) {
+    if (space || e.button === 1 || mode.value === 'pan' || mode.value === 'repair' || state.value.preview || !state.value.canEdit) {
       gesture = { ...start, kind: 'pan' }
       return
     }
@@ -998,6 +998,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     over.box = undefined
   }
   function key(e: KeyboardEvent) {
+    if (mode.value === 'repair' && e.key === 'Escape') return choose('wall')
     if (e.key === 'Alt') setAlt(true)
     if (
       !state.value ||
@@ -1251,6 +1252,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     selectedMark,
     zoom,
     fit,
+    focus,
     locate,
     signal,
     world,

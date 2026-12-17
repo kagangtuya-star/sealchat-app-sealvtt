@@ -30,7 +30,7 @@ function start(e: PointerEvent) {
   drag = { dx: e.clientX - left, dy: e.clientY - top }
   ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
 }
-watch(() => [props.tool, props.selected, props.compact], () => { expanded.value = !props.compact })
+watch(() => [props.tool, props.selected, props.compact], () => { expanded.value = props.mode === 'repair' || !props.compact })
 watch(() => props.layerSelected, selected => { if (selected) expanded.value = false })
 const observer = new ResizeObserver(constrain)
 onMounted(() => {
@@ -64,7 +64,7 @@ onBeforeUnmount(() => {
       <slot name="actions" />
       <button v-if="selected" title="删除选中绘图" aria-label="删除选中绘图" class="danger" @click="$emit('remove')"><Icon name="trash-2" /></button>
       <button v-if="settings" title="工具选项" aria-label="工具选项" :class="{ toggled: expanded }"
-        :aria-expanded="expanded" @click="expanded = !expanded"><Icon name="sliders-horizontal" :size="16" /></button>
+        :aria-expanded="expanded" @click="mode === 'repair' ? $emit('choose', 'selectLayer') : expanded = !expanded"><Icon name="sliders-horizontal" :size="16" /></button>
       <button title="关闭工具" aria-label="关闭工具" @click="$emit('close')"><Icon name="x" :size="16" /></button>
     </div>
     <slot name="selection" />

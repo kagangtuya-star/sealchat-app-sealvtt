@@ -107,6 +107,24 @@ try {
   assert.deepEqual((await gm('read')).scene.marks, added.scene.marks)
   await gm('undo')
   assert.deepEqual((await gm('read')).scene.marks, prior.scene.marks)
+  await gm('walls', { replace: false, items: [10, 23, 36].map(x => ({
+    kind: 'wall', open: false, points: [{ x, y: 10 }, { x: x + 10, y: 10 }],
+  })) })
+  const beforeRepair = await gm('read')
+  const ids = beforeRepair.scene.marks.slice(-3).map(m => m.id)
+  const repair = { revision: beforeRepair.revision, limit: 3, tees: true, keys: ids.slice(1).map((id, i) =>
+    ids[i] < id ? `${ids[i]}:1/${id}:0` : `${id}:0/${ids[i]}:1`) }
+  await assert.rejects(player('repairWalls', repair), denied)
+  await gm('repairWalls', repair)
+  const repaired = (await gm('read')).scene.marks
+  assert.deepEqual(repaired.at(-2).points, [{ x: 21.5, y: 10 }, { x: 34.5, y: 10 }])
+  await assert.rejects(gm('repairWalls', repair), e => e.code === 'REVISION_CONFLICT')
+  await gm('undo')
+  assert.deepEqual((await gm('read')).scene.marks, beforeRepair.scene.marks)
+  await gm('redo')
+  assert.deepEqual((await gm('read')).scene.marks, repaired)
+  await gm('undo')
+  await gm('undo')
   const note = {
     kind: 'note', text: '第一行\n  第二行', fontSize: 32, color: '#ffcc33', width: 4,
     points: [{ x: 180, y: 180 }, { x: 180, y: 180 }],

@@ -13,6 +13,7 @@ import TokenTemplate from './TokenTemplate.vue'
 import Initiative from './Initiative.vue'
 import ToolStrip from './ToolStrip.vue'
 import WallTransfer from './WallTransfer.vue'
+import WallRepair from './WallRepair.vue'
 import StripRange from './StripRange.vue'
 import MapText from './MapText.vue'
 import { fontSize } from './markGeometry'
@@ -67,6 +68,7 @@ const {
   deleteMark,
   zoom,
   fit,
+  focus,
   locate,
   signal,
   world,
@@ -127,6 +129,11 @@ const filled = computed(() => selectedMark.value?.fill ?? (tool.value === 'cone'
 const strokes = [['solid', '实线'], ['dashed', '虚线'], ['dotted', '点线']] as const
 const confirm = ref('')
 const wallTransfer = ref(false)
+const repairScope = ref<string[]>([])
+function startRepair() {
+  repairScope.value = layerSelection.value.map(m => m.id)
+  choose('wall', 'repair')
+}
 watch([tool, () => state.value?.board.id, gm], () => { wallTransfer.value = false })
 watch([tool, () => state.value?.board.id, () => state.value?.preview], () => { confirm.value = '' })
 const eyes = computed(() => scene.value.pieces.filter(p => !p.hidden && p.shareVision && p.sight > 0).length)
@@ -317,7 +324,7 @@ onBeforeUnmount(api.stop)
       v-show="state"
       ref="canvas"
       aria-label="地图画布"
-      :class="{ pan: tool === 'pan', draw: tool !== 'select' && tool !== 'pan' && mode !== 'selectLayer', hover: over.hover }"
+      :class="{ pan: tool === 'pan' || mode === 'repair', draw: tool !== 'select' && tool !== 'pan' && !['selectLayer', 'repair'].includes(mode), hover: over.hover }"
       @pointerdown="down"
       @pointermove="move"
       @pointerup="up"
@@ -623,7 +630,9 @@ onBeforeUnmount(api.stop)
             {{ confirm === 'clearFog' ? '确认清除' : '清除手绘' }}
           </button>
         </template>
-        <template v-if="tool === 'wall' && gm">
+        <WallRepair v-if="tool === 'wall' && gm && mode === 'repair'" :state="state" :api="api"
+          :cam="cam" :scope="repairScope" @focus="focus" @close="choose('wall')" />
+        <template v-else-if="tool === 'wall' && gm">
           <button
             class="fog-action"
             role="switch"
@@ -634,6 +643,9 @@ onBeforeUnmount(api.stop)
           >
             <Icon :name="scene.allowPlayerDoors ? 'door-open' : 'lock'" :size="15" />
             {{ scene.allowPlayerDoors ? '非GM开门：开' : '非GM开门：关' }}
+          </button>
+          <button class="fog-action" @click="startRepair">
+            <Icon name="magnet" :size="16" />接缝检测
           </button>
           <button class="fog-action" @click="wallTransfer = true">
             <Icon name="square-code" :size="16" />墙体 JSON / DD2VTT
