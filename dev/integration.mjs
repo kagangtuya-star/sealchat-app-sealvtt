@@ -24,6 +24,12 @@ try {
   assert.equal(dungeon.board.id, 'Dungeon')
   assert.equal(dungeon.scene.pieces.length, 6)
   assert.equal((await player('read')).scene.pieces.length, 5)
+  assert.equal((await player('chaseSpeed')).speed, 10)
+  await player('chaseSpeed', { speed: 0 })
+  assert.equal((await player('chaseSpeed')).speed, 0)
+  assert.equal((await gm('chaseSpeed')).speed, 10)
+  await assert.rejects(player('chaseSpeed', { speed: 21 }), { code: 'INVALID_PARAMS' })
+  assert.equal((await gm('read')).revision, dungeon.revision)
   // The scenarios below build their own walls and lighting on an open board.
   await gm('lighting', { fogEnabled: false, dark: false })
   for (const { id, version } of dungeon.scene.marks) await gm('draw', { id, version, remove: true })

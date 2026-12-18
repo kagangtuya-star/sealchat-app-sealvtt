@@ -23,10 +23,15 @@ hooks.deregister()
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
 function setup(t) {
+  let now = 0, serial = 0
+  const frames = new Map()
+  t.mock.method(performance, 'now', () => now)
   globalThis.ResizeObserver = class {}
-  globalThis.cancelAnimationFrame = () => {}
+  globalThis.requestAnimationFrame = fn => { frames.set(++serial, fn); return serial }
+  globalThis.cancelAnimationFrame = id => frames.delete(id)
   t.after(() => {
     delete globalThis.ResizeObserver
+    delete globalThis.requestAnimationFrame
     delete globalThis.cancelAnimationFrame
   })
   const board = initialCatalog().maps.find(m => m.id === 'Dungeon')
@@ -46,8 +51,43 @@ function setup(t) {
     ui.move(e)
     void ui.up(e)
   }
-  return { ui, locks, writes, drag }
+  function step(ms) {
+    now += ms
+    for (const [id, fn] of [...frames]) {
+      frames.delete(id)
+      fn(now)
+    }
+  }
+  return { ui, locks, writes, drag, step }
 }
+
+test('personal chase speed uses grid units, release finishes immediately and zero follows directly', async t => {
+  const { ui, step, writes } = setup(t)
+  assert.equal(ui.chaseSpeed.value, 10)
+  const e = { clientX: 608, clientY: 480, pointerId: 1, button: 0 }
+  ui.down(e)
+  e.clientX = 864
+  ui.move(e)
+  step(100)
+  assert.equal(ui.over.drag.p0.x, 672)
+  ui.chaseSpeed.value = 5
+  step(100)
+  assert.equal(ui.over.drag.p0.x, 704)
+  void ui.up(e)
+  step(100)
+  assert.equal(ui.over.committing.p0.x, 864)
+  assert.deepEqual(ui.over.drag, {})
+  ui.chaseSpeed.value = 0
+  ui.down(e)
+  e.clientX = 608
+  ui.move(e)
+  assert.equal(ui.over.drag.p0.x, 608)
+  void ui.up(e)
+  await tick()
+  writes[0].resolve({ revision: 2 })
+  await tick()
+  writes[1].resolve({ revision: 3 })
+})
 
 test('immediate re-grab chains versions, unrelated tokens do not wait', async t => {
   const { ui, locks, writes, drag } = setup(t)

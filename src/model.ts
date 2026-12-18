@@ -276,6 +276,8 @@ export type State = {
   catalogRevision: number
 }
 export const defaultMoveSpeed = 4
+export const defaultChaseSpeed = 10
+export const maxChaseSpeed = 20
 export const defaultGrid: Grid = {
   moveSpeed: defaultMoveSpeed,
   type: 'square',

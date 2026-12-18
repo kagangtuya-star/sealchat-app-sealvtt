@@ -7,7 +7,7 @@ import { appendWaypoint, pathBlocked, resolveMove, wallColliders, type Waypoint 
 import { wallCapacity } from './geometry'
 import { groupDelta, inLayer, inside, inSelectionBox, joinedWalls, layerHit, transformedPoints, type LayerChange } from './layerSelection'
 import {
-  clamp, defaultWeather, distance, hits, isText, privileged, fogs, walls, type Collider, type Mark, type Piece, type Point,
+  clamp, defaultChaseSpeed, defaultWeather, distance, hits, isText, privileged, fogs, walls, type Collider, type Mark, type Piece, type Point,
 } from './model'
 import shortcuts from './legacy/shortcuts'
 
@@ -99,6 +99,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   const { state, update, live, call, tell } = api
   const gm = computed(() => !!state.value?.gm && !state.value.preview)
   const cam = reactive({ x: 0, y: 0, z: 1 })
+  const chaseSpeed = ref(defaultChaseSpeed)
   const over = reactive<Overlay>({
     layer: 'play',
     selected: [],
@@ -544,6 +545,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     over.draft = undefined
   }
   function release(g: any) {
+    if (g.chaseFrame) cancelAnimationFrame(g.chaseFrame)
     g.cancelled = true
     clearTimeout(g.timer)
     api.cancelDrag()
@@ -855,7 +857,6 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (g.kind === 'token' && g.moved) {
       g.lock ??= acquire(g)
       const ref = g.items[0]
-      let items
       const bypass = gm.value && alt
       if (g.corner) {
         const { x, y } = g.corner
@@ -870,33 +871,18 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
         const pos = colliders.length ? resolveMove(from, raw, colliders, state.value.board, false).point : raw
         appendWaypoint(g.paths[0], pos, colliders, bypass)
         over.drag[ref.id] = { x: pos.x, y: pos.y, size }
-        items = [{ id: ref.id, ...over.drag[ref.id] }]
+        previewMove(g, [{ id: ref.id, ...over.drag[ref.id] }], bypass)
       } else {
         const target = { x: ref.x + dx, y: ref.y + dy }
         g.freeMove = e.ctrlKey || e.metaKey
-        const anchor = g.freeMove ? target : snap(target, grid.value)
-        const colliders = bypass ? [] : activeColliders()
-        over.blocked = false
-        items = g.items.map((t: Piece, i: number) => {
-          const to = bounded({ x: t.x + anchor.x - ref.x, y: t.y + anchor.y - ref.y })
-          const from = over.drag[t.id] || t
-          const res = resolveMove(from, to, colliders, state.value!.board, true)
-          if (res.blocked) over.blocked = true
-          for (const step of res.steps) appendWaypoint(g.paths[i], step, colliders, bypass)
-          over.drag[t.id] = { x: res.point.x, y: res.point.y }
-          return { id: t.id, x: res.point.x, y: res.point.y }
-        })
-        over.destination = over.blocked ? bounded(anchor) : undefined
+        g.anchor = g.freeMove ? target : snap(target, grid.value)
+        g.bypass = bypass
+        if (!chaseSpeed.value) advance(g, Infinity)
+        else if (!g.chaseFrame) {
+          g.lastStep = performance.now()
+          g.chaseFrame = requestAnimationFrame(now => chase(g, now))
+        }
       }
-      if (g.lastFrame && !!g.lastFrame.bypassWalls === bypass && items.every((p: Point & { size?: number }, i: number) => {
-        const last = g.lastFrame.items[i]
-        return p.x === last.x && p.y === last.y && p.size === last.size
-      })) {
-        g.frame = g.lastFrame
-        return
-      }
-      g.frame = { op: 'drag', items, gesture: g.id, ...(bypass ? { bypassWalls: true } : {}) }
-      sendDrag(g)
       return
     }
     if (over.draft) {
@@ -907,7 +893,54 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       if (!privileged(over.draft) && performance.now() - lastSignal > 100) signal('sketch', p, pts, false)
     }
   }
+  function previewMove(g: any, items: (Point & { id: string; size?: number })[], bypass: boolean) {
+    if (g.lastFrame && !!g.lastFrame.bypassWalls === bypass && items.every((p, i) => {
+      const last = g.lastFrame.items[i]
+      return p.x === last.x && p.y === last.y && p.size === last.size
+    })) {
+      g.frame = g.lastFrame
+      return
+    }
+    g.frame = { op: 'drag', items, gesture: g.id, ...(bypass ? { bypassWalls: true } : {}) }
+    sendDrag(g)
+  }
+  function chase(g: any, now: number) {
+    g.chaseFrame = 0
+    if (gesture !== g || !state.value) return
+    const step = Math.max(0, now - g.lastStep) / 1000 * grid.value.size * chaseSpeed.value
+    g.lastStep = now
+    if (advance(g, chaseSpeed.value ? step : Infinity)) g.chaseFrame = requestAnimationFrame(t => chase(g, t))
+  }
+  function advance(g: any, step: number, final = false) {
+    const { anchor, bypass } = g
+    const ref = g.items[0]
+    const colliders = bypass ? [] : activeColliders()
+    let moving = false
+    over.blocked = false
+    const items = g.items.map((t: Piece, i: number) => {
+      const to = bounded({ x: t.x + anchor.x - ref.x, y: t.y + anchor.y - ref.y })
+      const from = over.drag[t.id] || t
+      const d = distance(from, to)
+      const target = d <= step ? to : {
+        x: from.x + (to.x - from.x) * step / d, y: from.y + (to.y - from.y) * step / d,
+      }
+      const res = resolveMove(from, target, colliders, state.value!.board, true)
+      if (res.blocked) over.blocked = true
+      if (d > step && (!res.blocked || distance(from, res.point) > 0.01)) moving = true
+      for (const point of res.steps) appendWaypoint(g.paths[i], point, colliders, bypass)
+      over.drag[t.id] = { x: res.point.x, y: res.point.y }
+      return { id: t.id, ...over.drag[t.id] }
+    })
+    over.destination = moving || over.blocked ? bounded(anchor) : undefined
+    if (!final) previewMove(g, items, bypass)
+    return moving
+  }
   function commitMove(g: any) {
+    // Resolve the remaining segment immediately, without waiting for animation or the lease.
+    if (g.chaseFrame) {
+      cancelAnimationFrame(g.chaseFrame)
+      advance(g, Infinity, true)
+    }
     clearTimeout(g.timer)
     gesture = null
     over.destination = undefined
@@ -1243,6 +1276,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   return {
     gm,
     cam,
+    chaseSpeed,
     over,
     tool,
     mode,

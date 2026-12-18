@@ -23,7 +23,7 @@ import TokenHud from './TokenHud.vue'
 import TurnMarker from './TurnMarker.vue'
 import WeatherStrip from './WeatherStrip.vue'
 import Notebook from './Notebook.vue'
-import { defaultMoveSpeed, distance, weatherPresetGroups, weatherPresets, weatherSeed, type Mark } from './model'
+import { defaultChaseSpeed, defaultMoveSpeed, maxChaseSpeed, distance, weatherPresetGroups, weatherPresets, weatherSeed, type Mark } from './model'
 import { weatherEngine, type WeatherPrefs } from './weather'
 import { tooltips } from './tooltip'
 const api = connection()
@@ -33,6 +33,7 @@ const weatherCanvas = ref<HTMLCanvasElement>()
 const {
   gm,
   cam,
+  chaseSpeed,
   over,
   tool,
   mode,
@@ -224,6 +225,25 @@ function options(sub: string) {
   if (sub === 'paint') ink.width = 18
   else if (sub === 'brush') ink.width = 4
 }
+const savingSpeed = ref(false)
+let speedRequest = 0
+async function syncSpeed(speed?: number) {
+  const request = ++speedRequest
+  savingSpeed.value = true
+  try {
+    const result = await api.call({ op: 'chaseSpeed', speed })
+    if (request === speedRequest) chaseSpeed.value = result.speed
+  } catch (error) {
+    if (request === speedRequest) tell(error)
+  } finally {
+    if (request === speedRequest) savingSpeed.value = false
+  }
+}
+watch(() => connected.value && state.value?.canEdit && state.value.uid, uid => {
+  speedRequest++
+  chaseSpeed.value = defaultChaseSpeed
+  if (uid) void syncSpeed()
+})
 // Personal display settings for weather; they never touch the shared scene.
 const prefsKey = 'sealchat-vtt.weather'
 function loadPrefs(): WeatherPrefs {
@@ -396,6 +416,13 @@ onBeforeUnmount(api.stop)
           {{ m.displayName }}<small v-if="m.userId === state.uid">我</small>
         </div>
         <label>彩色光标<input type="checkbox" v-model="over.cursors" /></label>
+        <label v-if="state.canEdit">棋子追赶速度
+          <select aria-label="棋子追赶速度" :value="chaseSpeed" :disabled="savingSpeed"
+            @change="syncSpeed(Number(($event.target as HTMLSelectElement).value))">
+            <option value="0">即时跟随</option>
+            <option v-for="speed in maxChaseSpeed" :key="speed" :value="speed">{{ speed }} 格/秒</option>
+          </select>
+        </label>
         <label>天气显示<input type="checkbox" v-model="prefs.enabled" /></label>
         <template v-if="prefs.enabled">
           <label>天气画质<select v-model.number="prefs.quality" aria-label="天气画质">

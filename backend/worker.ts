@@ -1,5 +1,7 @@
 import {
   initialCatalog,
+  defaultChaseSpeed,
+  maxChaseSpeed,
   initialScene,
   lightPatch,
   privileged,
@@ -367,6 +369,15 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   const op = input?.op
   const canEdit = gm || actor.canSendMessage
   if (op !== 'read') allow(canEdit)
+  if (op === 'chaseSpeed') {
+    const doc = await read(`chase:${user}`, defaultChaseSpeed)
+    if (input.speed !== undefined) {
+      requireThat(Number.isInteger(input.speed) && input.speed >= 0 && input.speed <= maxChaseSpeed)
+      doc.value = input.speed
+      await save(doc)
+    }
+    return { speed: doc.value }
+  }
   const channel = ctx.channelId
   const catalogDoc = await libraryDoc()
   const catalog = catalogDoc.value
