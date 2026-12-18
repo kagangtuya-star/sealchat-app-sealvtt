@@ -241,7 +241,7 @@ try {
   const beforeDrag = await gm('read')
   const movingEye = { gesture: 'moving-eye', items: [{ id: 'p0', version: (await token('p0')).version }] }
   const lightFrames = []
-  const offLight = player.stream.on('vtt', frame => { if (frame.lighting) lightFrames.push(frame) })
+  const offLight = player.stream.on('vtt', frame => { if (frame.lighting || frame.lightPatch) lightFrames.push(frame) })
   const frame = { board: 'Dungeon', revision: beforeDrag.revision, op: 'drag', gesture: movingEye.gesture,
     items: [{ id: 'p0', x: 780, y: 530 }] }
   await gm('lock', movingEye)
@@ -252,6 +252,9 @@ try {
   await fallback.backend.call('vtt.frame', frame)
   await host.runtime.scheduler.flush()
   assert.equal(lightFrames.length, 1)
+  await fallback.backend.call('vtt.frame', frame)
+  await host.runtime.scheduler.flush()
+  assert.equal(lightFrames.length, 1, 'duplicate drag should not immediately rebroadcast lighting')
   assert.equal((await gm('read')).revision, beforeDrag.revision)
   await gm('release', movingEye)
   assert.equal((await player('read')).mask, beforeDrag.mask)
@@ -590,6 +593,16 @@ try {
   const stop = performance.now()
   const final = await gm('read')
   tokens.forEach((t, i) => assert.equal(final.scene.pieces.find((p) => p.id === t.id).x, 420 + i * 10))
+  const publicBase = await players[1]('read')
+  const ackBase = Object.fromEntries(['uid', 'revision', 'catalogRevision', 'gm', 'libraryManager', 'canEdit']
+    .map(key => [key, publicBase[key]]))
+  const ackToken = publicBase.scene.pieces.find(t => t.id === tokens[1].id)
+  const ackMove = { gesture: 'ack', items: [{ id: ackToken.id, version: ackToken.version, patch: { x: 432, y: 450 } }] }
+  await players[1]('lock', ackMove)
+  const ack = await players[1]('batch', { ...ackMove, base: ackBase })
+  assert.equal(ack.change.delta.pieces.changed[0].x, 432)
+  assert.deepEqual(ack.change.delta.pieces.ids, publicBase.scene.pieces.map(p => p.id))
+  assert.equal(ack.change.delta.pieces.ids.length, 99)
   await gm('lighting', { dynamic: true, dark: false })
   await Promise.all(players.map((c) => c('read')))
   const illuminated = performance.now()

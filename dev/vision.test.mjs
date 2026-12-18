@@ -1,12 +1,23 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { initialCatalog, initialScene as starter, maskSize, packMask, unpackMask } from '../src/model.ts'
+import { applyLightPatch, initialCatalog, initialScene as starter, lightPatch, maskSize, packMask, unpackMask } from '../src/model.ts'
 import { edit } from '../backend/actions.ts'
 import { explore, lightingFrame } from '../backend/sight.ts'
 import { openScene as initialScene } from './open-scene.mjs'
 
 const catalog = initialCatalog()
 const board = catalog.maps.find(m => m.id === 'Dungeon')
+
+test('preview patches survive dropped frames, edge deletions and partial final blocks', () => {
+  const base = '0'.repeat(1001)
+  const edges = '00101230020456'
+  for (const [mask, detail] of [[base, edges], [base.slice(1) + '3', '0010123'],
+    ['2' + base.slice(1), ''], ['3'.repeat(1001), '0041234']]) {
+    const patch = lightPatch(base, mask, edges, detail)
+    assert.deepEqual(applyLightPatch(base, edges, JSON.parse(JSON.stringify(patch))), { mask, edges: detail })
+    if (mask === base) assert.ok(JSON.stringify(patch).length < 100)
+  }
+})
 
 test('incremental lighting agrees with independent point tests and full projections', () => {
   const scene = starter(board)

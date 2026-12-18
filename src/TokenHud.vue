@@ -48,7 +48,7 @@ const frame = computed(() => {
   const { cam, over, grid } = props
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
   for (const t of tokens.value) {
-    const pose = over.drag[t.id] || t
+    const pose = over.drag[t.id] || over.committing[t.id] || t
     const { corner } = pieceLayout({ ...t, size: pose.size ?? t.size }, grid, cam.z)
     const x = pose.x * cam.z + cam.x, y = pose.y * cam.z + cam.y
     left = Math.min(left, x - corner)

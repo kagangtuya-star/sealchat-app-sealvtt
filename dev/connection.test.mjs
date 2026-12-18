@@ -31,6 +31,7 @@ function setup(t) {
     members: { onChanged() {}, async list() { calls.members++; return [] } },
     backend: { async call(_, data) {
       if (data.op !== 'read') {
+        if (calls.write) return calls.write(data)
         if (calls.writeError) {
           calls.writes = (calls.writes || 0) + 1
           throw calls.writeError
@@ -90,6 +91,26 @@ test('local write consumes its broadcast; remote bursts still refresh', async t 
   for (let i = 0; i < 10; i++) events['vtt.changed']({})
   await tick(200)
   assert.equal(calls.reads, 3)
+})
+
+test('drag acknowledgement consumes own event but not a newer remote revision', async t => {
+  const { api, calls, events, tick } = setup(t)
+  await api.start()
+  api.state.value.scene = { pieces: [], marks: [] }
+  const empty = { ids: [], changed: [] }
+  calls.write = ({ base }) => {
+    const revision = base.revision + 1
+    events['vtt.changed']({ board: 'Dungeon', revision })
+    return { revision, change: { delta: { pieces: empty, marks: empty } } }
+  }
+  await api.update({ op: 'batch', gesture: 'drag1' })
+  await tick(100)
+  assert.equal(api.state.value.revision, 2)
+  assert.equal(calls.reads, 1)
+  await api.update({ op: 'batch', gesture: 'drag2' })
+  events['vtt.changed']({ board: 'Dungeon', revision: 4 })
+  await tick(100)
+  assert.equal(calls.reads, 2)
 })
 
 test('late scene broadcasts skip only revisions already applied on this board', async t => {

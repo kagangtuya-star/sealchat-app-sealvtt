@@ -10,7 +10,7 @@ const marker = computed(() => {
   const id = state.scene.battle.ids.length ? state.scene.battle.current : ''
   const t = id && state.scene.pieces.find(p => p.id === id)
   if (!t) return
-  const pose = over.drag[t.id] || over.live.moving.find((m: any) => m.id === t.id)?.point || t
+  const pose = over.drag[t.id] || over.committing[t.id] || over.live.moving.find((m: any) => m.id === t.id)?.point || t
   const { radius } = pieceLayout({ ...t, size: pose.size ?? t.size }, grid, cam.z)
   const size = Math.max(84, 2 * radius + 48)
   return {

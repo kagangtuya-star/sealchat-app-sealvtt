@@ -42,6 +42,7 @@ export type Overlay = {
   selectedMark?: string
   handles?: boolean
   drag: Record<string, Point & { size?: number }>
+  committing: Record<string, Point & { size?: number; version: number }>
   draft?: Mark
   pending: Mark[]
   editing?: Mark
@@ -92,13 +93,9 @@ export function measure(points: Point[], grid: Grid) {
         : gridDistance(g, at(points[i - 1]), at(points[i]), cell)
   return `${+(total * grid.distance).toFixed(2)} ${grid.unit}`
 }
-function gridLines(c: Ctx, w: number, h: number, grid: Grid, z: number) {
-  if (grid.type === 'none' || grid.opacity === 0 || grid.size * z < 5) return
-  c.save()
-  c.strokeStyle = grid.color
-  c.globalAlpha = grid.opacity
-  c.lineWidth = 1 / z
-  c.beginPath()
+let cachedGrid: { key: string; path: Path2D } | undefined
+function gridPath(w: number, h: number, grid: Grid) {
+  const c = new Path2D()
   if (grid.type === 'square') {
     for (let x = grid.x % grid.size; x < w; x += grid.size) {
       c.moveTo(x, 0)
@@ -120,7 +117,17 @@ function gridLines(c: Ctx, w: number, h: number, grid: Grid, z: number) {
         for (const q of corners.slice(1, 4)) c.lineTo(q.x, q.y)
       }
   }
-  c.stroke()
+  return c
+}
+function gridLines(c: Ctx, w: number, h: number, grid: Grid, z: number) {
+  if (grid.type === 'none' || grid.opacity === 0 || grid.size * z < 5) return
+  const key = [w, h, grid.type, grid.size, grid.x, grid.y].join(':')
+  if (cachedGrid?.key !== key) cachedGrid = { key, path: gridPath(w, h, grid) }
+  c.save()
+  c.strokeStyle = grid.color
+  c.globalAlpha = grid.opacity
+  c.lineWidth = 1 / z
+  c.stroke(cachedGrid.path)
   c.restore()
 }
 function path(c: Ctx, points: Point[], close = false) {
@@ -337,9 +344,10 @@ const glyphs = new Map<string, Path2D>()
 function iconPath(key: string) {
   if (!glyphs.has(key)) {
     const glyph = new Path2D()
-    for (const [tag, attrs] of (icons as Record<string, [string, Record<string, string>][]>)[key] || []) {
-      if (tag === 'path') glyph.addPath(new Path2D(attrs.d))
-      if (tag === 'circle') {
+    for (const [tag, attrs] of icons[key as keyof typeof icons] || []) {
+      if (!attrs || typeof attrs === 'string') continue
+      if (tag === 'path' && 'd' in attrs) glyph.addPath(new Path2D(attrs.d))
+      if (tag === 'circle' && 'cx' in attrs && 'cy' in attrs && 'r' in attrs) {
         glyph.moveTo(+attrs.cx + +attrs.r, +attrs.cy)
         glyph.arc(+attrs.cx, +attrs.cy, +attrs.r, 0, Math.PI * 2)
       }
@@ -807,7 +815,7 @@ export function render(
   const moving = new Map<string, Point & { size?: number }>(over.live.moving.map((m: any) => [m.id, m.point]))
   const assets = new Map(s.catalog.assets.map((a) => [a.id, a]))
   for (const t of [...scene.pieces].sort((a, b) => a.layer - b.layer)) {
-    const pose = over.drag[t.id] || moving.get(t.id) || t
+    const pose = over.drag[t.id] || over.committing[t.id] || moving.get(t.id) || t
     drawPiece(
       c,
       pose.size && pose.size !== t.size ? { ...t, size: pose.size } : t,

@@ -7,7 +7,7 @@ import { appendWaypoint, pathBlocked, resolveMove, wallColliders, type Waypoint 
 import { wallCapacity } from './geometry'
 import { groupDelta, inLayer, inside, inSelectionBox, joinedWalls, layerHit, transformedPoints, type LayerChange } from './layerSelection'
 import {
-  clamp, defaultMoveSpeed, defaultWeather, distance, hits, isText, privileged, fogs, walls, type Collider, type Mark, type Piece, type Point,
+  clamp, defaultWeather, distance, hits, isText, privileged, fogs, walls, type Collider, type Mark, type Piece, type Point,
 } from './model'
 import shortcuts from './legacy/shortcuts'
 
@@ -105,6 +105,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     layerIds: [],
     pending: [],
     drag: {},
+    committing: {},
     measure: [],
     live: { moving: [], signals: [] },
     hover: '',
@@ -135,7 +136,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     opacity: 1,
     blend: false,
   })
-  const selected = computed(() => state.value?.scene.pieces.filter((t) => over.selected.includes(t.id)) || [])
+  const predicted = (t: Piece) => over.committing[t.id] ? { ...t, ...over.committing[t.id] } : t
+  const selected = computed(() => state.value?.scene.pieces.filter((t) => over.selected.includes(t.id)).map(predicted) || [])
   const additive = ref(false), boxMode = ref(false), linkEnds = ref(true)
   const layerMarks = computed(() => mode.value === 'selectLayer' && gm.value
     ? state.value!.scene.marks.filter(m => inLayer(m, tool.value)) : [])
@@ -183,7 +185,6 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     animation = 0,
     lastFocus = '',
     lastSignal = 0,
-    lastDrag = 0,
     long = 0,
     localTimer = 0
   function redraw() {
@@ -313,14 +314,14 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     poly: Point[] = [],
     trail: Point[] = []
   const pointers = new Map<number, Point>()
-  let travelFrame = 0
-  function activeColliders(): Collider[] {
+  const commits = new Map<string, Promise<boolean>>()
+  let generation = 0
+  const collisionMap = computed((): Collider[] => {
     if (!state.value) return []
     return gm.value ? wallColliders(state.value.scene.marks) : state.value.scene.colliders || []
-  }
+  })
+  const activeColliders = () => collisionMap.value
   function cancel() {
-    cancelAnimationFrame(travelFrame)
-    travelFrame = 0
     over.destination = undefined
     over.blocked = false
     clearTimeout(long)
@@ -379,7 +380,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     panel.value = ''
   }
   function tokenHit(p: Point): TokenHit | undefined {
-    for (const t of [...state.value!.scene.pieces].reverse().sort((a, b) => b.layer - a.layer)) {
+    for (const piece of [...state.value!.scene.pieces].reverse().sort((a, b) => b.layer - a.layer)) {
+      const t = predicted(piece)
       const dx = (p.x - t.x) * cam.z, dy = (p.y - t.y) * cam.z
       const { radius, barTop, barWidth, row, markY, labelY } = pieceLayout(t, grid.value, cam.z, state.value!.scene.battle.current === t.id)
       const aspect = t.aspect || 1
@@ -542,11 +544,49 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     over.draft = undefined
   }
   function release(g: any) {
+    g.cancelled = true
+    clearTimeout(g.timer)
     api.cancelDrag()
-    void g.lock.then((ok: boolean) => ok && call({ op: 'release', items: g.items, gesture: g.id }).catch(() => {}))
+    void g.lock?.then((ok: boolean) => ok && unlock(g))
+  }
+  function unlock(g: any) {
+    if (g.generation === generation)
+      return call({ op: 'release', board: g.board, items: g.items, gesture: g.id }).catch(() => {})
+  }
+  async function acquire(g: any) {
+    try {
+      if (g.before.length && !(await Promise.all(g.before)).every(Boolean)) {
+        if (gesture === g) cancel()
+        return false
+      }
+      if (g.generation !== generation || g.cancelled) return false
+      await call({ op: 'lock', board: g.board, items: g.items, gesture: g.id })
+      g.ready = true
+      if (gesture === g) sendDrag(g)
+      return true
+    } catch (err) {
+      if (g.generation === generation) {
+        if (gesture === g) cancel()
+        tell(err)
+      }
+      return false
+    }
+  }
+  function sendDrag(g: any) {
+    if (gesture !== g || !g.ready || !g.frame) return
+    clearTimeout(g.timer)
+    const wait = (g.sent ?? -Infinity) + 50 - performance.now()
+    if (wait > 0) {
+      g.timer = window.setTimeout(() => sendDrag(g), wait)
+      return
+    }
+    g.sent = performance.now()
+    g.lastFrame = g.frame
+    api.send(g.frame)
+    g.timer = window.setTimeout(() => sendDrag(g), 500)
   }
   function down(e: PointerEvent) {
-    if (!state.value || gesture?.arriving) return
+    if (!state.value) return
     alt = e.altKey
     const editing = !!over.editing
     finishCaption()
@@ -645,19 +685,9 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
         if (!gm.value && selected.value.some((t) => t.locked)) return
         const items = selected.value.map(({ id, x, y, version }) => ({ id, x, y, version }))
         const paths = items.map(({ x, y }) => [{ x, y }])
-        const g = (gesture = { ...start, items, paths, freeMove: false, corner, tokenId: t.id, size: t.size, kind: 'token', id: `${Date.now()}:${e.pointerId}`, lock: Promise.resolve(false) } as any)
-        g.lock = call({ op: 'lock', items, gesture: g.id })
-          .then(() => {
-            g.ready = true
-            return true
-          })
-          .catch((err) => {
-            if (gesture === g) {
-              cancel()
-            }
-            tell(err)
-            return false
-          })
+        gesture = { ...start, items, paths, freeMove: false, corner, tokenId: t.id, size: t.size, kind: 'token',
+          id: `${performance.now()}:${e.pointerId}`, board: state.value.board.id, generation,
+          before: [...new Set(items.map(t => commits.get(t.id)).filter(Boolean))] }
       } else {
         const m = !add && !boxMode.value && drawingAt(world(client))
         if (m) return pick(m)
@@ -756,7 +786,6 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     }
     const g = gesture,
       p = position(e)
-    if (g?.arriving) return
     if (!g) {
       const wp = world(client)
       const handle = handleAt(wp)
@@ -824,6 +853,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       return
     }
     if (g.kind === 'token' && g.moved) {
+      g.lock ??= acquire(g)
       const ref = g.items[0]
       let items
       const bypass = gm.value && alt
@@ -839,26 +869,34 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
         const from = over.drag[ref.id] || ref
         const pos = colliders.length ? resolveMove(from, raw, colliders, state.value.board, false).point : raw
         appendWaypoint(g.paths[0], pos, colliders, bypass)
-        over.drag[ref.id] = { ...pos, size }
+        over.drag[ref.id] = { x: pos.x, y: pos.y, size }
         items = [{ id: ref.id, ...over.drag[ref.id] }]
       } else {
         const target = { x: ref.x + dx, y: ref.y + dy }
         g.freeMove = e.ctrlKey || e.metaKey
         const anchor = g.freeMove ? target : snap(target, grid.value)
-        over.destination = bounded(anchor)
-        g.targets = g.items.map((t: Piece) => bounded({ x: t.x + anchor.x - ref.x, y: t.y + anchor.y - ref.y }))
-        if (!travelFrame) {
-          g.last = performance.now()
-          travelFrame = requestAnimationFrame(travel)
-        }
+        const colliders = bypass ? [] : activeColliders()
+        over.blocked = false
+        items = g.items.map((t: Piece, i: number) => {
+          const to = bounded({ x: t.x + anchor.x - ref.x, y: t.y + anchor.y - ref.y })
+          const from = over.drag[t.id] || t
+          const res = resolveMove(from, to, colliders, state.value!.board, true)
+          if (res.blocked) over.blocked = true
+          for (const step of res.steps) appendWaypoint(g.paths[i], step, colliders, bypass)
+          over.drag[t.id] = { x: res.point.x, y: res.point.y }
+          return { id: t.id, x: res.point.x, y: res.point.y }
+        })
+        over.destination = over.blocked ? bounded(anchor) : undefined
+      }
+      if (g.lastFrame && !!g.lastFrame.bypassWalls === bypass && items.every((p: Point & { size?: number }, i: number) => {
+        const last = g.lastFrame.items[i]
+        return p.x === last.x && p.y === last.y && p.size === last.size
+      })) {
+        g.frame = g.lastFrame
         return
       }
-      if (performance.now() - lastDrag > 32) {
-        lastDrag = performance.now()
-        void g.lock.then((ok: boolean) => {
-          if (ok && gesture === g) api.send({ op: 'drag', items, gesture: g.id, ...(bypass ? { bypassWalls: true } : {}) })
-        })
-      }
+      g.frame = { op: 'drag', items, gesture: g.id, ...(bypass ? { bypassWalls: true } : {}) }
+      sendDrag(g)
       return
     }
     if (over.draft) {
@@ -869,53 +907,16 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       if (!privileged(over.draft) && performance.now() - lastSignal > 100) signal('sketch', p, pts, false)
     }
   }
-  // Keep the pointer target separate from the displayed pose. A long move
-  // retains its lease until arrival but creates just one undoable operation.
-  function travel(now: number) {
-    travelFrame = 0
-    const g = gesture
-    if (!g?.targets || !state.value) return
-    const step = Math.max(0, now - g.last) / 1000 * grid.value.size * (grid.value.moveSpeed ?? defaultMoveSpeed)
-    g.last = now
-    const bypass = gm.value && alt
-    const colliders = bypass ? [] : activeColliders()
-    let arrived = true
-    let anyBlocked = false
-    const items = g.items.map((t: Piece, i: number) => {
-      const from = over.drag[t.id] || t, to = g.targets[i]
-      const d = distance(from, to)
-      const k = d > step ? step / d : 1
-      const desired = k === 1 ? to : { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k }
-      const res = colliders.length
-        ? resolveMove(from, desired, colliders, state.value!.board, true)
-        : { point: desired, blocked: false, steps: [desired] }
-      const point = res.point
-      if (res.blocked) anyBlocked = true
-      const moved = distance(from, point)
-      if (!res.blocked && k < 1) arrived = false
-      else if (res.blocked && moved >= 0.25 && distance(point, to) > 0.5) arrived = false
-      for (const s of res.steps) appendWaypoint(g.paths[i], s, colliders, bypass)
-      over.drag[t.id] = point
-      return { id: t.id, ...point }
-    })
-    over.blocked = anyBlocked
-    if (g.ready && now - lastDrag >= (arrived && g.settled ? 500 : 32)) {
-      lastDrag = now
-      api.send({ op: 'drag', items, gesture: g.id, ...(bypass ? { bypassWalls: true } : {}) })
-      g.settled = arrived
-    }
-    if (arrived && g.arriving) void commitMove(g)
-    else travelFrame = requestAnimationFrame(travel)
-  }
-  async function commitMove(g: any) {
-    g.arriving = true
+  function commitMove(g: any) {
+    clearTimeout(g.timer)
+    gesture = null
     over.destination = undefined
     over.blocked = false
     api.cancelDrag()
     const colliders = gm.value && alt ? [] : activeColliders()
     const items = g.items.map((t: Piece, i: number) => {
       const raw = over.drag[t.id]
-      let patch = raw
+      let patch = { x: raw.x, y: raw.y, ...(raw.size !== undefined ? { size: raw.size } : {}) }
       if (raw && !g.corner && colliders.length && grid.value.snap && !g.freeMove) {
         const snapped = bounded(snap(raw, grid.value))
         if (distance(raw, snapped) > 0.5 && !pathBlocked(raw, snapped, colliders)) {
@@ -929,23 +930,31 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       return { id: t.id, version: t.version, patch, ...(path.length ? { path } : {}),
         ...(bypassSegments.length ? { bypassSegments } : {}) }
     })
-    if (await g.lock && gesture === g) {
-      const res = await update({ op: 'batch', items, gesture: g.id })
-      if (!res) release(g)
+    // Only overlapping gestures depend on each other. Never clear a newer prediction.
+    const done = (async () => {
+      if (!await g.lock || g.generation !== generation) return false
+      const res = await update({ op: 'batch', board: g.board, items, gesture: g.id })
+      if (!res) await unlock(g)
+      return !!res && g.generation === generation
+    })().finally(() => {
+      for (const { id } of items) if (commits.get(id) === done) {
+        commits.delete(id)
+        delete over.committing[id]
+      }
+    })
+    for (const { id, version, patch } of items) {
+      commits.set(id, done)
+      over.committing[id] = { ...over.committing[id], ...patch, version: version + 1 }
     }
-    if (gesture === g) {
-      gesture = null
-      over.drag = {}
-    }
+    over.drag = {}
   }
   async function up(e: PointerEvent) {
     pointers.delete(e.pointerId)
     clearTimeout(long)
     const g = gesture
-    if (!g || !state.value || g.arriving) return
+    if (!g || !state.value) return
     if (g.kind === 'token' && g.moved) {
-      g.arriving = true
-      if (!travelFrame) await commitMove(g)
+      commitMove(g)
       return
     }
     gesture = null
@@ -1143,7 +1152,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     }
     redraw()
   }
-  watch([cam, over, state], redraw, { deep: true })
+  watch([cam, over], redraw)
+  watch(state, redraw)
   watch(live, (v) => {
     over.live = v
     const f = v.signals.find((s: any) => s.kind === 'focus')
@@ -1175,11 +1185,22 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       if (gesture?.kind === 'moveMark') cancel()
     }
   })
+  watch(api.connected, connected => {
+    if (!connected) {
+      cancel()
+      generation++
+      commits.clear()
+      over.committing = {}
+    }
+  })
   watch(
     [() => state.value?.board.id, () => state.value?.preview, () => state.value?.gm,
       () => state.value?.canEdit, () => state.value?.libraryManager],
     ([board], [previous]) => {
       cancel()
+      generation++
+      commits.clear()
+      over.committing = {}
       cancelAnimationFrame(animation)
       over.selectedMark = undefined
       over.local = undefined
@@ -1207,7 +1228,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     window.addEventListener('blur', blur)
   })
   onBeforeUnmount(() => {
-    cancelAnimationFrame(travelFrame)
+    cancel()
+    generation++
     observer.disconnect()
     window.removeEventListener('keydown', key)
     window.removeEventListener('keyup', keyUp)

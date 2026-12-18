@@ -582,8 +582,8 @@ onBeforeUnmount(api.stop)
             <StripRange label="网格不透明度" icon="contrast" :min="0" :max="100" percent
               :value="over.grid.opacity * 100" @change="over.grid.opacity = $event / 100" />
           </div>
-          <label class="settings-group grid-fields">棋子移动速度
-            <input type="range" min="1" max="20" step="1" aria-label="棋子移动速度"
+          <label class="settings-group grid-fields">远端棋子动画速度
+            <input type="range" min="1" max="20" step="1" aria-label="远端棋子动画速度"
               :value="over.grid.moveSpeed ?? defaultMoveSpeed"
               @input="over.grid.moveSpeed = Number(($event.target as HTMLInputElement).value)" />
             <output>{{ over.grid.moveSpeed ?? defaultMoveSpeed }} 格/秒</output>

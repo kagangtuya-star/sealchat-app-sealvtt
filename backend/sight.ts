@@ -180,7 +180,15 @@ type LightingCache = {
   sources: Map<string, Source>
 }
 
-export function lightingFrame(scene: Scene, board: Board, tracking?: { poses: Map<string, Point> }, previous?: LightingCache) {
+export function trackingSight(scene: Scene, board: Board, poses: Map<string, Point>, previous: SightCache) {
+  const pieces = scene.pieces.map(p => {
+    const pose = poses.get(p.id)
+    return pose && !p.hidden ? { ...p, x: pose.x, y: pose.y } : p
+  })
+  return sight({ ...scene, pieces }, board, previous)
+}
+
+export function lightingFrame(scene: Scene, board: Board, tracking?: { poses: Map<string, Point>; view?: ReturnType<typeof sight> }, previous?: LightingCache) {
   const { step, cols, rows } = maskSize(board)
   if (tracking) {
     const pieces = scene.pieces.map(p => {
@@ -190,7 +198,7 @@ export function lightingFrame(scene: Scene, board: Board, tracking?: { poses: Ma
     })
     scene = { ...scene, pieces }
   }
-  const view = sight(scene, board, previous?.view)
+  const view = tracking?.view ?? sight(scene, board, previous?.view)
   const inputMemory = scene.memory
   const environment = JSON.stringify([board.width, board.height, scene.grid.size, scene.fogEnabled,
     scene.dynamic, scene.dark, scene.marks])

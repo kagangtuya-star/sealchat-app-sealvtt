@@ -1,7 +1,7 @@
 import {
   initialCatalog,
   initialScene,
-  packMask,
+  lightPatch,
   privileged,
   walls,
   type Asset,
@@ -13,7 +13,7 @@ import {
   type Mark,
 } from '../src/model.ts'
 import { allow, asset, attachmentUrl, clone, copyName, copyOf, edit, fresh, grid, newBoard, requireThat, uid } from './actions.ts'
-import { explore, lightingFrame, sight } from './sight.ts'
+import { explore, lightingFrame, sight, trackingSight } from './sight.ts'
 import { notes } from './notes.ts'
 import { assignFolder, destination, editFolder, editTemplate, mapLibrary, migrateFolders, publicTemplate } from './templates.ts'
 import { geometry, maxGeometry, packScene, unpackScene, type PackedScene } from '../src/geometry.ts'
@@ -134,7 +134,7 @@ type Snapshot = {
   revision: number
   scene: Scene
   projected: ReturnType<typeof explore>
-  tracking?: { at: number; key: string; lighting: string; edges: string; visible: (p: Point) => boolean }
+  tracking?: { at: number; sent: number; key: string; mask: string; edges: string; visible: (p: Point) => boolean }
 }
 type Room = {
   leases: Map<string, Lease>
@@ -603,7 +603,7 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   const paths = new Map<string, Point[]>()
   let id: string | string[] | undefined
   if (undo || op === 'redo') restore(scene, from[from.length - 1], undo, gm, board, busy, snapshot.projected.view)
-  else id = edit(scene, board, catalog, gm, input, busy, paths, snapshot.projected.view)
+  else id = edit(scene, board, catalog, gm, input, busy, paths, snapshot.projected.view) ?? undefined
   requireThat(scene.pieces.length <= 150, 'SCENE_FULL', '场景对象过多')
   const projected = explore(scene, board, true, snapshot.projected)
   if (board.importKey && legacyScene(doc, board.id) && old.marks.some(geometry) && !(await db.get(`seed:${board.id}`))) {
@@ -624,6 +624,18 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
     if (lease?.user === user && lease?.gesture === input.gesture) room.leases.delete(item.id)
   }
   await sealchat.events.publishChannel('vtt.changed', { board: board.id, revision })
+  const base = input.base
+  if (op === 'batch' && input.gesture && base?.revision === snapshot.revision &&
+      base.catalogRevision === catalogDoc.revision && base.uid === user && base.gm === gm &&
+      base.libraryManager === libraryManager && base.canEdit === canEdit) {
+    const change = {
+      delta: diff(gm ? old : snapshot.projected.player, gm ? scene : projected.player),
+      mask: projected.mask === snapshot.projected.mask ? undefined : projected.mask,
+      edges: projected.edges === snapshot.projected.edges ? undefined : projected.edges,
+      undo: !!history.undo.length, redo: !!history.redo.length,
+    }
+    if (bytesOf(JSON.stringify(change)) < 100000) return { id, revision, change }
+  }
   return { id, revision }
 }
 sealchat.rpc.handle('vtt', async (ctx,input:any) => {
@@ -694,26 +706,35 @@ async function handleFrame(ctx: ChannelAppBackendContext, input: any) {
       Object.assign(room.leases.get(id)!, { pose: point, revision, at: now })
       source = true
     }
-    if (source && now - (snapshot.tracking?.at || 0) >= 80) {
+    const prior = snapshot.tracking
+    let pendingLight: { key: string; poses: Map<string, Point>; view: ReturnType<typeof sight> } | undefined
+    if (source && (!prior || now - prior.at >= 180)) {
       const poses = new Map<string, Point>()
       for (const [id, lease] of room.leases)
         if (lease.pose && lease.revision === revision && now - lease.at! < 1200) poses.set(id, lease.pose)
       const key = JSON.stringify(Array.from(poses))
-      if (snapshot.tracking?.key !== key) {
-        const frame = lightingFrame(scene, board, { poses }, snapshot.projected)
-        snapshot.tracking = { at: now, key, lighting: packMask(frame.mask), edges: frame.edges, visible: frame.view.visible }
-      }
-      // Leave time for position frames even when computing light takes longer
-      // than the throttle interval.
-      snapshot.tracking.at = Date.now()
-      const { lighting, edges } = snapshot.tracking
-      await sealchat.realtime.broadcast('vtt', { ...base, lighting, edges })
+      if (prior?.key !== key) pendingLight = { key, poses, view: trackingSight(scene, board, poses, view) }
+      else prior.at = now
     }
-    const canSee = snapshot.tracking && now - snapshot.tracking.at < 1200 ? snapshot.tracking.visible : view.visible
+    // Visibility gates the position; rasterization and packing can wait until after it.
+    const canSee = pendingLight?.view.visible ?? (prior && now - prior.at < 1200 ? prior.visible : view.visible)
     const visible = moving.filter(m => view.ids.has(m.id) && canSee(m.point))
     if (visible.length) await sealchat.realtime.broadcast('vtt', { ...base, moving: visible })
     if (visible.length !== moving.length)
       await sealchat.realtime.broadcast('vtt', { ...base, moving }, { audience: 'managers' })
+    if (pendingLight) {
+      const frame = lightingFrame(scene, board, pendingLight, snapshot.projected)
+      const same = prior && frame.mask === prior.mask && frame.edges === prior.edges
+      snapshot.tracking = { at: Date.now(), sent: same ? prior.sent : 0, key: pendingLight.key,
+        mask: frame.mask, edges: frame.edges, visible: frame.view.visible }
+    }
+    const current = snapshot.tracking
+    if (source && current && (!current.sent || now - current.sent >= 650)) {
+      const lighting = lightPatch(snapshot.projected.mask, current.mask, snapshot.projected.edges, current.edges)
+      const payload = 'mask' in lighting ? { lighting: lighting.mask, edges: lighting.edges } : { lightPatch: lighting }
+      await sealchat.realtime.broadcast('vtt', { ...base, ...payload })
+      current.sent = Date.now()
+    }
     return
   }
   const { kind, x, y, zoom } = input

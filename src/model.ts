@@ -526,3 +526,30 @@ export function unpackMask(packed: string, length: number) {
   }
   return mask.slice(0, length)
 }
+
+// Every preview is independently decodable from the reliable scene revision.
+export function lightPatch(base: string, next: string, edges: string, detail: string) {
+  const runs: [number, string][] = []
+  for (let i = 0; i < next.length; i += 48) {
+    const block = next.slice(i, i + 48)
+    if (base.slice(i, i + 48) !== block) runs.push([i, packMask(block)])
+  }
+  let start = 0, tail = 0
+  const n = Math.min(edges.length, detail.length)
+  while (start < n && edges[start] === detail[start]) start++
+  while (tail < n - start && edges[edges.length - tail - 1] === detail[detail.length - tail - 1]) tail++
+  const patch = { runs, start, tail, insert: detail.slice(start, detail.length - tail) }
+  return runs.length * 26 + patch.insert.length + 64 < next.length / 3 + detail.length
+    ? patch : { mask: packMask(next), edges: detail }
+}
+
+export function applyLightPatch(base: string, edges: string, patch: ReturnType<typeof lightPatch>) {
+  if ('mask' in patch) return { mask: unpackMask(patch.mask, base.length), edges: patch.edges }
+  let cursor = 0, mask = ''
+  for (const [i, value] of patch.runs) {
+    mask += base.slice(cursor, i) + unpackMask(value, Math.min(48, base.length - i))
+    cursor = i + 48
+  }
+  return { mask: mask + base.slice(cursor),
+    edges: edges.slice(0, patch.start) + patch.insert + edges.slice(edges.length - patch.tail) }
+}

@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { SealChatEmbed, type ChannelEmbedClient } from '@sealchat/channel-app-sdk'
-import { unpackMask, type State, type Mark, type Piece, type Point } from './model'
+import { applyLightPatch, defaultMoveSpeed, distance, unpackMask, type State, type Mark, type Piece, type Point } from './model'
 import { unpackScene } from './geometry'
 
 // Member avatars can be attachment IDs, not URLs. Keep the gateway's deployment prefix.
@@ -44,7 +44,7 @@ export function connection() {
   const retries = [5000, 15000, 30000, 60000]
   const jitter = (ms: number) => Math.round(ms * (0.85 + Math.random() * 0.3))
   type Pose = Point & { size?: number }
-  type Motion = { id: string; user: string; point: Pose; from: Pose; target: Pose; at: number; until: number }
+  type Motion = { id: string; user: string; point: Pose; from: Pose; target: Pose; at: number; until: number; duration: number }
   const motion = new Map<string, Motion>()
   let lighting: { mask: string; edges: string; until: number; user: string } | undefined
   const noteListeners = new Set<(signal: { doc: string; rev: number }) => void>()
@@ -70,7 +70,7 @@ export function connection() {
     let next = Infinity, moving = false
     for (const [id, m] of motion) {
       if (m.until <= now) { motion.delete(id); continue }
-      const t = Math.min(1, (now - m.at) / 55)
+      const t = Math.min(1, (now - m.at) / m.duration)
       m.point = { x: m.from.x + t * (m.target.x - m.from.x), y: m.from.y + t * (m.target.y - m.from.y) }
       if (m.target.size !== undefined) {
         const start = m.from.size ?? m.target.size
@@ -94,8 +94,11 @@ export function connection() {
     if (!current || current.board.id !== frame.board || current.revision !== frame.revision ||
         (privateFrame && (!current.gm || current.preview))) return
     const now = performance.now()
-    if (frame.lighting && current.mask) {
-      lighting = { mask: unpackMask(frame.lighting, current.mask.length), edges: frame.edges, until: now + 1200, user: frame.user }
+    if ((frame.lighting || frame.lightPatch) && current.mask) {
+      const light = frame.lightPatch
+        ? applyLightPatch(current.mask, current.edges || '', frame.lightPatch)
+        : { mask: unpackMask(frame.lighting, current.mask.length), edges: frame.edges }
+      lighting = { ...light, until: now + 1200, user: frame.user }
     } else if (frame.moving?.length === 0 && lighting?.user === frame.user) lighting = undefined
     else if (current.uid === frame.user) return
     if (frame.moving) {
@@ -103,7 +106,12 @@ export function connection() {
       for (const [id, m] of motion) if (m.user === frame.user && !ids.has(id)) motion.delete(id)
       for (const { id, point } of frame.moving) {
         const from = motion.get(id)?.point || current.scene.pieces.find(p => p.id === id)
-        if (from) motion.set(id, { id, user: frame.user, point: from, from, target: point, at: now, until: now + 1200 })
+        if (from) {
+          const grid = current.scene.grid
+          const ms = distance(from, point) * 1000 / (grid.size * (grid.moveSpeed ?? defaultMoveSpeed))
+          const duration = Math.max(35, Math.min(120, ms))
+          motion.set(id, { id, user: frame.user, point: from, from, target: point, at: now, until: now + 1200, duration })
+        }
       }
     }
     if (frame.signal) {
@@ -149,6 +157,7 @@ export function connection() {
     }
   }
   let pending: Promise<void> | undefined
+  let notifiedRevision = 0
   function pause() {
     clearTimeout(sceneTimer)
     clearTimeout(memberTimer)
@@ -175,8 +184,14 @@ export function connection() {
     }
   }
   function changed(signal?: { board?: string; revision?: number }) {
-    if (!active || offline || recovering || failures || eventTimer) return
+    if (!active || offline || recovering || failures) return
     const current = state.value
+    const revision = current && signal?.board === current.board.id && Number.isSafeInteger(signal.revision)
+      ? signal.revision! : Infinity
+    if (eventTimer) {
+      notifiedRevision = Math.max(notifiedRevision, revision)
+      return
+    }
     if (current && signal?.board === current.board.id && Number.isSafeInteger(signal.revision)) {
       if (signal.revision! <= current.revision) return
       // A broadcast can arrive on either side of the author's write response.
@@ -191,7 +206,11 @@ export function connection() {
       return
     }
     // A local refresh consumes any notifications queued before it starts.
-    eventTimer = window.setTimeout(refresh, 80)
+    notifiedRevision = revision
+    eventTimer = window.setTimeout(() => {
+      eventTimer = 0
+      if (!state.value || state.value.revision < notifiedRevision) void refresh()
+    }, 80)
   }
   function refresh() {
     if (offline || !active) return
@@ -206,6 +225,15 @@ export function connection() {
     }
     pending = readChanges()
     return pending
+  }
+  function applyDelta(prev: State, result: any) {
+    const { delta, ...base } = result
+    const scene = {
+      ...delta,
+      pieces: merge(prev.scene.pieces, delta.pieces),
+      marks: merge(prev.scene.marks, delta.marks),
+    }
+    state.value = { ...prev, ...base, mask: base.mask ?? prev.mask, edges: base.edges ?? prev.edges, scene }
   }
   async function readChanges() {
     do {
@@ -236,14 +264,8 @@ export function connection() {
         if (result.scene) result.scene = unpackScene(result.scene)
         if (generation !== epoch) continue
         const { delta, unchanged, ...base } = result
-        if (prev && delta) {
-          const scene = {
-            ...delta,
-            pieces: merge(prev.scene.pieces, delta.pieces),
-            marks: merge(prev.scene.marks, delta.marks),
-          }
-          state.value = { ...prev, ...base, mask: base.mask ?? prev.mask, edges: base.edges ?? prev.edges, scene }
-        } else state.value = unchanged ? { ...prev, ...base } : base
+        if (prev && delta) applyDelta(prev, result)
+        else state.value = unchanged ? { ...prev, ...base } : base
         if (prev?.revision !== result.revision || prev?.board.id !== result.board.id ||
           prev?.gm !== result.gm || prev?.preview !== result.preview)
           resetLive()
@@ -316,8 +338,16 @@ export function connection() {
   }
   async function update(data: any) {
     try {
-      const result = await call(data)
-      await refresh()
+      const prev = state.value, generation = epoch
+      const base = data.op === 'batch' && data.gesture && prev && !prev.preview && !preview
+        ? { revision: prev.revision, catalogRevision: prev.catalogRevision, uid: prev.uid, gm: prev.gm,
+            libraryManager: prev.libraryManager, canEdit: prev.canEdit } : undefined
+      const result = await call(base ? { ...data, base } : data)
+      if (generation !== epoch) return
+      if (base && prev && result.change && state.value === prev && !pending && result.revision > prev.revision) {
+        applyDelta(prev, { ...result.change, revision: result.revision })
+        resetLive()
+      } else await refresh()
       return result
     } catch (e) {
       if (recovering) return
