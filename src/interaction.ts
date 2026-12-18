@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type Ref } 
 import type { connection } from './connection'
 import type { Numbering, Placement } from './deployment'
 import { doorAt, effectiveMarks, hitDrawing, layerOf, pieceLayout, render, snap, type Overlay } from './render'
+import { snapCorner } from './gridGeometry'
 import { corners, markHandle, transformMark } from './markGeometry'
 import { appendWaypoint, pathBlocked, resolveMove, wallColliders, type Waypoint } from './collision'
 import { wallCapacity } from './geometry'
@@ -129,6 +130,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     width: 4,
     fill: false,
     templateFill: true,
+    templateSnap: true,
     // Caption for the next area template; the field edits the selected template instead.
     caption: '',
     dash: 'solid',
@@ -182,6 +184,23 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     y: clamp(p.y, 0, state.value!.board.height),
   })
   const position = (e: PointerEvent) => bounded(world({ x: e.clientX, y: e.clientY }))
+  function templatePoint(p: Point, e: PointerEvent, draft?: Mark) {
+    const gridNow = grid.value
+    if (!ink.templateSnap || !gridNow.snap || gridNow.type === 'none' || e.ctrlKey || e.metaKey) return p
+    if (!draft || draft.kind === 'rect') return bounded(snapCorner(p, gridNow))
+
+    const a = draft.points[0]
+    const length = distance(a, p)
+    if (!length) return a
+    const cells = Math.round(length / gridNow.size)
+    const along = (count: number) => ({
+      x: a.x + (p.x - a.x) * count * gridNow.size / length,
+      y: a.y + (p.y - a.y) * count * gridNow.size / length,
+    })
+    const end = along(cells)
+    // Only rounding up can take the bounded pointer past the board edge.
+    return distance(end, bounded(end)) > 1e-8 ? along(cells - 1) : bounded(end)
+  }
   let frame = 0,
     animation = 0,
     lastFocus = '',
@@ -758,7 +777,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       return
     }
     gesture = start
-    over.draft = makeMark(p)
+    over.draft = makeMark(tool.value === 'cone' ? templatePoint(p, e) : p)
   }
   function previewLayer(g: NonNullable<typeof gesture>, p: Point) {
     const change: LayerChange = g.handle < 0
@@ -889,7 +908,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       const pts = over.draft.points
       if (['brush', 'paint', 'fogBrush', 'revealBrush'].includes(g.kind)) {
         if (distance(p, pts[pts.length - 1]) > 3 / cam.z && pts.length < 512) pts.push(p)
-      } else pts[1] = p
+      } else pts[1] = over.draft.template ? templatePoint(p, e, over.draft) : p
       if (!privileged(over.draft) && performance.now() - lastSignal > 100) signal('sketch', p, pts, false)
     }
   }
@@ -1035,9 +1054,12 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       // Select a new area template so its caption can be typed right away.
       if (g.moved || g.kind.endsWith('Brush')) {
         const fresh = !g.mark && !!over.draft.template
-        commitMark(over.draft, fresh)
-        // The caption now belongs to the selected template; the next one starts blank.
-        if (fresh) ink.caption = ''
+        const [a, b] = over.draft.points
+        if (!fresh || (over.draft.kind === 'rect' ? a.x !== b.x && a.y !== b.y : distance(a, b) > 0)) {
+          commitMark(over.draft, fresh)
+          // The caption now belongs to the selected template; the next one starts blank.
+          if (fresh) ink.caption = ''
+        }
       }
       else if (g.mark && g.handle < 0 && isText(g.mark)) over.editing = copy(g.mark)
       over.draft = undefined

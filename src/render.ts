@@ -1,10 +1,10 @@
 import {
-  getCellPixelSize,
   getCellLocation,
   getCellCorners,
   getNearestCellCoordinates,
   gridDistance,
 } from './legacy/helpers/grid'
+import { geometry } from './gridGeometry'
 import { beamWidth, conePoints, corners, dimensions, markFrame, textLayout } from './markGeometry'
 import { doorMidpoint } from './collision'
 import { image, url } from './assets'
@@ -61,19 +61,6 @@ export type Overlay = {
   local?: Point
   // The token whose bars and captions the HUD currently replaces.
   hud?: string
-}
-function geometry(grid: Grid) {
-  const type = grid.type === 'none' ? 'square' : grid.type
-  const g = {
-    type,
-    size: { x: 1, y: 1 },
-    measurement: {
-      type: type !== 'square' && grid.metric !== 'euclidean' ? ('manhattan' as const) : grid.metric,
-      scale: grid.unit,
-    },
-    inset: { topLeft: { x: 0, y: 0 }, bottomRight: { x: 1, y: 1 } },
-  }
-  return { g, cell: getCellPixelSize(g, grid.size, grid.size) }
 }
 export function snap(p: Point, grid: Grid) {
   if (!grid.snap || grid.type === 'none') return p

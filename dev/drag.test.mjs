@@ -58,8 +58,69 @@ function setup(t) {
       fn(now)
     }
   }
-  return { ui, locks, writes, drag, step }
+  return { ui, locks, writes, drag, step, scene }
 }
+
+test('templates snap both controls, allow free drawing and discard collapsed drafts', async t => {
+  const { ui, scene } = setup(t)
+  Object.assign(scene.grid, { type: 'square', snap: true, size: 10, x: 0, y: 0 })
+  ui.tool.value = 'cone'
+  ui.mode.value = 'circle'
+  const e = { clientX: 107, clientY: 112, pointerId: 1, button: 0 }
+  ui.down(e)
+  ui.move({ ...e, clientX: 129, clientY: 110 })
+  assert.deepEqual(ui.over.draft.points, [{ x: 110, y: 110 }, { x: 130, y: 110 }])
+  ui.move({ ...e, clientX: 129, ctrlKey: true })
+  assert.deepEqual(ui.over.draft.points[1], { x: 129, y: 112 })
+  ui.move({ ...e, clientX: 114 })
+  await ui.up({ ...e, clientX: 114 })
+  assert.equal(ui.over.pending.length, 0)
+  assert.equal(ui.over.draft, undefined)
+  ui.down({ ...e, metaKey: true })
+  assert.deepEqual(ui.over.draft.points[0], { x: 107, y: 112 })
+  ui.ink.templateSnap = false
+  ui.move({ ...e, clientX: 129 })
+  assert.deepEqual(ui.over.draft.points[1], { x: 129, y: 112 })
+})
+
+for (const kind of ['circle', 'ring', 'cone', 'beam']) {
+  test(`${kind} rounds distance along the pointer direction only while snapping`, t => {
+    const { ui, scene } = setup(t)
+    Object.assign(scene.grid, { type: 'square', snap: true, size: 40, x: 0, y: 0 })
+    ui.tool.value = 'cone'
+    ui.mode.value = kind
+    const e = { clientX: 82, clientY: 77, pointerId: 1, button: 0 }
+    ui.down(e)
+    const drag = { ...e, clientX: 122, clientY: 136 }
+    ui.move(drag)
+    assert.deepEqual(ui.over.draft.points, [{ x: 80, y: 80 }, { x: 128, y: 144 }])
+    for (const key of ['ctrlKey', 'metaKey']) {
+      ui.move({ ...drag, [key]: true })
+      assert.deepEqual(ui.over.draft.points[1], { x: 122, y: 136 })
+    }
+    scene.grid.snap = false
+    ui.move(drag)
+    assert.deepEqual(ui.over.draft.points[1], { x: 122, y: 136 })
+    scene.grid.snap = true
+    scene.grid.type = 'none'
+    ui.move(drag)
+    assert.deepEqual(ui.over.draft.points[1], { x: 122, y: 136 })
+  })
+}
+
+test('rectangle corners align with offset grid lines instead of cell centers', t => {
+  const { ui, scene } = setup(t)
+  Object.assign(scene.grid, { type: 'square', snap: true, size: 40, x: 7, y: -3 })
+  ui.tool.value = 'cone'
+  ui.mode.value = 'rect'
+  const e = { clientX: 90, clientY: 73, pointerId: 1, button: 0 }
+  ui.down(e)
+  ui.move({ ...e, clientX: 164, clientY: 163 })
+  assert.deepEqual(ui.over.draft.points, [{ x: 87, y: 77 }, { x: 167, y: 157 }])
+  scene.grid.snap = false
+  ui.move({ ...e, clientX: 164, clientY: 163 })
+  assert.deepEqual(ui.over.draft.points[1], { x: 164, y: 163 })
+})
 
 test('personal chase speed uses grid units, release finishes immediately and zero follows directly', async t => {
   const { ui, step, writes } = setup(t)

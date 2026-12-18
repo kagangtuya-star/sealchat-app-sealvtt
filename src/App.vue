@@ -525,6 +525,9 @@ onBeforeUnmount(api.stop)
           </div>
         </template>
         <template #actions>
+          <button v-if="tool === 'cone' && mode !== 'moveMark'" title="模板吸附网格（按住 Ctrl / Cmd 临时取消）"
+            aria-label="模板吸附网格" :aria-pressed="ink.templateSnap" :class="{ active: ink.templateSnap }"
+            @click="ink.templateSnap = !ink.templateSnap"><Icon name="magnet" /></button>
           <input v-if="captionField && !over.editing" :key="selectedMark?.id || 'next'" class="template-label"
             maxlength="32" :placeholder="selectedMark ? '模板标签' : '标签（绘制前填写）'"
             :title="selectedMark ? '所选模板的标签，回车保存' : '下一个范围模板的标签'" aria-label="模板标签"
