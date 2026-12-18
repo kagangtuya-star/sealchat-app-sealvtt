@@ -417,7 +417,7 @@ i.offline {
   border-top: 1px solid var(--line);
   font-size: 12px;
 }
-.layer-selection span { color: var(--mint); font-variant-numeric: tabular-nums; }
+.layer-selection > span { color: var(--mint); font-variant-numeric: tabular-nums; }
 .layer-selection label { gap: 4px; }
 .layer-selection select { width: 86px; }
 .radius-control { display: flex; align-items: center; gap: 3px; }
@@ -432,6 +432,7 @@ main.compact .layer-selection input[type=number] { width: 58px; }
 .strip :where(.row, .strip-settings, .settings-group) > button { width: 30px; padding: 0; min-height: 28px; }
 .strip button.angle { width: 62px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .strip .stroke-options { gap: 2px; border-left: 1px solid var(--line); padding-left: 7px; }
+.strip.walls .stroke-options { border-left: 0; padding-left: 0; }
 .strip .stroke { width: 18px; border-top-width: 2px; }
 .strip .sliders { gap: 22px; justify-content: center; flex-wrap: wrap; }
 .strip .grid-fields { justify-content: center; flex-wrap: wrap; }

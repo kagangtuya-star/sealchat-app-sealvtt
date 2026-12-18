@@ -206,6 +206,7 @@ export function changeAttributes(p: TokenDefaults, patch: any, gm: boolean) {
   }
   return q
 }
+const strokeDash = (value: string) => one(value, ['solid', 'dashed', 'dotted'])
 function mark(input: Mark, board: Board, gm: boolean, previous?: Mark): Mark {
   const kind = one(input.kind, [...drawings, ...walls, ...fogs, 'light'])
   if (!drawings.includes(kind)) allow(gm)
@@ -232,7 +233,7 @@ function mark(input: Mark, board: Board, gm: boolean, previous?: Mark): Mark {
     ...(label && input.fontSize != null ? { fontSize: num(input.fontSize, 6, 512) } : {}),
     ...(drawings.includes(kind) && input.rotation != null ? { rotation: num(input.rotation, -360, 360) } : {}),
     ...(template ? { template: true } : {}),
-    dash: one(input.dash || 'solid', ['solid', 'dashed', 'dotted']),
+    dash: strokeDash(input.dash ?? 'solid'),
     fill: !!input.fill,
     open: !!input.open,
     version: (previous?.version || 0) + 1,
@@ -275,6 +276,7 @@ function editLayer(scene: Scene, board: Board, input: any) {
   else if (light && change.color) patch = { color: color(change.color) }
   else if (light && change.scale !== undefined) patch = { scale: num(change.scale, 0.01, 100) }
   else if (light) patch = { radius: num(change.radius, 0.01, 10000 * scene.grid.size) }
+  else if (change.dash !== undefined) patch = { dash: strokeDash(change.dash) }
   else patch = { kind: one(change.kind, walls) }
 
   scene.marks = scene.marks.map(m => {
@@ -411,7 +413,7 @@ export function edit(
       requireThat(Array.isArray(item.points) && item.points.length === 2)
       const [a, b] = item.points.map((p: Point) => point(p, board))
       requireThat(a.x !== b.x || a.y !== b.y)
-      return mark({ kind: item.kind, points: [a, b], open: item.open, color: '#ff7373', width: 5 } as Mark, board, gm)
+      return mark({ kind: item.kind, points: [a, b], open: item.open, dash: item.dash, color: '#ff7373', width: 5 } as Mark, board, gm)
     })
     if (input.replace) scene.marks = scene.marks.filter(m => !walls.includes(m.kind))
     scene.marks.push(...added)

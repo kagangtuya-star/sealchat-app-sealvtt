@@ -46,7 +46,7 @@ export function layerHit(marks: Mark[], p: Point, z: number, touch = false) {
 }
 
 export type LayerChange = { move: Point } | { endpoint: number; point: Point } |
-  { joint: Point; point: Point } | { scale: number } |
+  { joint: Point; point: Point } | { scale: number } | { dash: string } |
   { radius: number } | { color: string } | { kind: string } | { open: boolean } | { remove: true }
 
 // Constrain the whole group together. A light's second point encodes radius, not a board position.

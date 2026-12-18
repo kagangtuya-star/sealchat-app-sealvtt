@@ -117,6 +117,11 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     panel = ref(''),
     menu = ref<QuickMenu>(),
     draft = ref<Piece>()
+  const wallDash = ref('solid')
+  function setWallDash(dash: string) {
+    wallDash.value = dash
+    if (mode.value === 'wallPath' && over.draft) over.draft.dash = dash
+  }
   const ink = reactive({
     color: '#f8c763',
     width: 4,
@@ -508,16 +513,17 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   }
   function makeMark(p: Point): Mark {
     const kind = mode.value === 'wallPath' ? 'wall' : mode.value
+    const wall = walls.includes(kind)
     return {
       id: '',
       kind,
       points: [p, p],
       color: ink.color,
       width: kind.endsWith('Brush') ? ink.brush : ink.width,
-      opacity: ink.opacity,
-      blend: ink.blend,
+      opacity: wall ? 1 : ink.opacity,
+      blend: !wall && ink.blend,
       fill: tool.value === 'cone' ? ink.templateFill : ink.fill,
-      dash: ink.dash,
+      dash: wall ? wallDash.value : ink.dash,
       text: tool.value === 'cone' ? ink.caption.trim().slice(0, 32) : '',
       ...(kind === 'text' || kind === 'note' ? { fontSize: ink.fontSize } : {}),
       template: tool.value === 'cone',
@@ -529,7 +535,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (mode.value === 'wallPath' && poly.length > 1) {
       if (poly.length - 1 > wallCapacity(state.value!.scene.marks))
         return tell('场景对象过多，请回退部分墙段')
-      const items = poly.slice(1).map((p, i) => ({ kind: 'wall', open: false, points: [poly[i], p] }))
+      const items = poly.slice(1).map((p, i) => ({ kind: 'wall', open: false, dash: wallDash.value, points: [poly[i], p] }))
       void update({ op: 'walls', replace: false, items })
     } else if (poly.length > 2 && over.draft) commitMark({ ...over.draft, points: poly })
     poly = []
@@ -717,7 +723,6 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       }
       poly.push(p)
       over.draft = { ...makeMark(p), points: [...poly, p] }
-      if (wall) Object.assign(over.draft, { opacity: 1, dash: 'solid', blend: false })
       return
     }
     gesture = start
@@ -1225,6 +1230,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     finishText,
     changeStyle,
     ink,
+    wallDash,
+    setWallDash,
     selected,
     layerSelection,
     linkEnds,

@@ -11,6 +11,27 @@ function batch(scene, layer, items, change, gm = true) {
   edit(scene, board, catalog, gm, { op: 'batchMarks', layer, items, change }, () => false)
 }
 
+test('wall batches preserve stroke styles and allow GM-only edits without changing geometry or open state', () => {
+  const scene = initialScene(board)
+  scene.marks = []
+  const items = ['wall', 'door', 'window'].map((kind, i) => ({
+    kind, open: i === 1, dash: ['dashed', 'dotted'][i],
+    points: [{ x: i * 50, y: 50 }, { x: (i + 1) * 50, y: 50 }],
+  }))
+  const draw = () => edit(scene, board, catalog, true, { op: 'walls', replace: true, items }, () => false)
+  draw()
+  assert.deepEqual(scene.marks.map(m => m.dash), ['dashed', 'dotted', 'solid'])
+  const before = structuredClone(scene.marks)
+  const selected = ids(before.slice(0, 2))
+  items[1].dash = 'bad'
+  assert.throws(draw, { code: 'INVALID_PARAMS' })
+  assert.throws(() => batch(scene, 'wall', selected, { dash: 'bad' }), { code: 'INVALID_PARAMS' })
+  assert.throws(() => batch(scene, 'wall', selected, { dash: 'solid' }, false), { code: 'PERMISSION_DENIED' })
+  assert.deepEqual(scene.marks, before)
+  batch(scene, 'wall', selected, { dash: 'solid' })
+  assert.deepEqual(scene.marks, before.map((m, i) => i === 2 ? m : { ...m, dash: 'solid', version: m.version + 1 }))
+})
+
 test('wall box direction distinguishes containment from crossing, including edge contact', () => {
   const a = { x: 2, y: 2 }, b = { x: 8, y: 8 }
   const segment = (x, y, u, v) => ({ kind: 'door', points: [{ x, y }, { x: u, y: v }] })

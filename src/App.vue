@@ -15,6 +15,7 @@ import ToolStrip from './ToolStrip.vue'
 import WallTransfer from './WallTransfer.vue'
 import WallRepair from './WallRepair.vue'
 import StripRange from './StripRange.vue'
+import StrokeOptions from './StrokeOptions.vue'
 import MapText from './MapText.vue'
 import { fontSize } from './markGeometry'
 import QuickEdit from './QuickEdit.vue'
@@ -41,6 +42,8 @@ const {
   finishText,
   changeStyle,
   ink,
+  wallDash,
+  setWallDash,
   selected,
   layerSelection,
   linkEnds,
@@ -82,6 +85,7 @@ function common<T>(get: (m: Mark) => T) {
   return values.every(v => v === values[0]) ? values[0] : undefined
 }
 const layerKind = computed(() => common(m => m.kind))
+const layerDash = computed(() => common(m => m.dash))
 const layerColor = computed(() => common(m => m.color))
 const layerOpen = computed(() => common(m => m.open))
 const radius = computed(() => common(m => +(distance(m.points[0], m.points[1]) / grid.value.size).toFixed(3)))
@@ -126,7 +130,6 @@ const captionField = computed(() => selectedMark.value
   ? !!selectedMark.value.template : tool.value === 'cone' && mode.value !== 'moveMark')
 const labelMode = computed(() => ['text', 'note'].includes(shape.value))
 const filled = computed(() => selectedMark.value?.fill ?? (tool.value === 'cone' ? ink.templateFill : ink.fill))
-const strokes = [['solid', '实线'], ['dashed', '虚线'], ['dotted', '点线']] as const
 const confirm = ref('')
 const wallTransfer = ref(false)
 const repairScope = ref<string[]>([])
@@ -464,6 +467,9 @@ onBeforeUnmount(api.stop)
               <option value="door">门</option>
               <option value="window">窗</option>
             </select>
+            <div v-if="tool === 'wall' && gm" class="settings-group stroke-options">
+              <StrokeOptions :dash="layerDash" @change="batchMarks({ dash: $event })" />
+            </div>
             <button v-if="tool === 'wall' && layerSelection.length === 1" title="联动共用端点（Alt 临时分离）"
               aria-label="联动共用端点" :aria-pressed="linkEnds" :class="{ active: linkEnds }"
               @click="linkEnds = !linkEnds"><Icon name="link" :size="16" /></button>
@@ -597,10 +603,7 @@ onBeforeUnmount(api.stop)
         <template v-if="selectedMark || ['brush', 'cone'].includes(tool)">
           <div class="settings-group stroke-options">
             <template v-if="!labelMode">
-              <button v-for="[value, name] in strokes" :key="value" :title="name" :aria-label="name"
-                :class="{ active: style.dash === value }" :aria-pressed="style.dash === value" @click="changeStyle({ dash: value })">
-                <span class="stroke" :style="{ borderTopStyle: value }" />
-              </button>
+              <StrokeOptions :dash="style.dash" @change="changeStyle({ dash: $event })" />
               <button v-if="!['line', 'arrow', 'beam'].includes(shape)" title="填充" aria-label="填充"
                 :class="{ active: filled }" :aria-pressed="filled" @click="changeStyle({ fill: !filled })">
                 <Icon name="paint-bucket" :size="16" />
@@ -633,6 +636,9 @@ onBeforeUnmount(api.stop)
         <WallRepair v-if="tool === 'wall' && gm && mode === 'repair'" :state="state" :api="api"
           :cam="cam" :scope="repairScope" @focus="focus" @close="choose('wall')" />
         <template v-else-if="tool === 'wall' && gm">
+          <div v-if="!layerSelection.length" class="settings-group stroke-options">
+            <StrokeOptions :dash="wallDash" @change="setWallDash" />
+          </div>
           <button
             class="fog-action"
             role="switch"
