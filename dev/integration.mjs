@@ -74,6 +74,11 @@ try {
   await assert.rejects(player('readBad', { gm: true }), denied)
   await assert.rejects(player('switch', { id: 'Grass' }), denied)
   await assert.rejects(player('draw', { mark: { kind: 'wall' } }), denied)
+  const backdrop = { far: 'Wood', near: 'Water', nearOpacity: .35, dim: .55, parallax: .45, version: 0 }
+  await assert.rejects(player('backdrop', { backdrop }), denied)
+  await gm('backdrop', { backdrop })
+  assert.deepEqual((await player('read')).scene.backdrop, { ...backdrop, version: 1 })
+  await assert.rejects(gm('backdrop', { backdrop }), { code: 'REVISION_CONFLICT' })
   const chain = {
     replace: false,
     items: [10, 20].map(x => ({ kind: 'wall', open: false, points: [{ x, y: 10 }, { x: x + 10, y: 10 }] })),
@@ -148,11 +153,16 @@ try {
     await assert.rejects(player('draw', { mark: { ...note, ...invalid } }), { code: 'INVALID_PARAMS' })
   await player('draw', { id: noteId, version: (await readNote()).version, remove: true })
   const { id: area } = await gm('draw', { mark: {
-    kind: 'rect', template: true, rotation: 25, width: 2, color: '#55aa77', text: ' 火球术 ',
+    kind: 'rect', template: true, elevation: -1.5, thickness: 3, rotation: 25, width: 2, color: '#55aa77', text: ' 火球术 ',
     points: [{ x: 140, y: 160 }, { x: 320, y: 260 }],
   } })
   const shared = (await player('read')).scene.marks.find(m => m.id === area)
   assert.equal(shared.template, true)
+  assert.equal(shared.elevation, -1.5)
+  assert.equal(shared.thickness, 3)
+  for (const invalid of [{ elevation: -101 }, { elevation: '2' }, { thickness: 0 }, { thickness: 101 }])
+    await assert.rejects(gm('draw', { id: area, version: 1, mark: { ...shared, ...invalid } }),
+      { code: 'INVALID_PARAMS' })
   assert.equal(shared.text, '火球术')
   await assert.rejects(gm('draw', { id: area, version: 1, mark: { ...shared, text: '长'.repeat(33) } }),
     { code: 'INVALID_PARAMS' })
@@ -609,6 +619,15 @@ try {
   assert.equal(ack.change.delta.pieces.changed[0].x, 432)
   assert.deepEqual(ack.change.delta.pieces.ids, publicBase.scene.pieces.map(p => p.id))
   assert.equal(ack.change.delta.pieces.ids.length, 99)
+  const raised = await token(ackToken.id)
+  const flight = { items: [{ id: raised.id, version: raised.version, patch: { elevation: 2.5, standee: 'token' } }] }
+  await assert.rejects(other('batch', flight), denied)
+  await player('batch', flight)
+  assert.equal((await token(raised.id)).elevation, 2.5)
+  await player('undo')
+  assert.equal((await token(raised.id)).elevation ?? 0, 0)
+  await player('redo')
+  assert.equal((await token(raised.id)).standee, 'token')
   await gm('lighting', { dynamic: true, dark: false })
   await Promise.all(players.map((c) => c('read')))
   const illuminated = performance.now()

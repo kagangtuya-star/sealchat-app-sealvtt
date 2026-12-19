@@ -1,5 +1,6 @@
 import {
   battle,
+  backdropMaterials,
   clamp,
   defaultMoveSpeed,
   distance,
@@ -179,6 +180,8 @@ export function changeAttributes(p: TokenDefaults, patch: any, gm: boolean) {
     q.modifier = num(patch.modifier, -999, 999)
   }
   if ('color' in patch) q.color = color(patch.color)
+  if ('standee' in patch)
+    q.standee = patch.standee === '' || patch.standee === 'token' ? patch.standee : attachmentUrl(patch.standee)
   if ('ring' in patch) {
     requireThat(Object.keys(ringStyles).includes(patch.ring))
     q.ring = patch.ring
@@ -186,6 +189,7 @@ export function changeAttributes(p: TokenDefaults, patch: any, gm: boolean) {
   if ('label' in patch) q.label = text(patch.label)
   if ('mark' in patch) q.mark = text(patch.mark, 16)
   if ('layer' in patch) q.layer = num(patch.layer, -999, 999)
+  if ('elevation' in patch) q.elevation = +num(patch.elevation, -100, 100).toFixed(2)
   if ('size' in patch) q.size = num(patch.size, 0.25, 20)
   if ('rotation' in patch) q.rotation = num(patch.rotation, -360, 360)
   if ('light' in patch) q.light = num(patch.light, 0, 100)
@@ -233,6 +237,10 @@ function mark(input: Mark, board: Board, gm: boolean, previous?: Mark): Mark {
     ...(label && input.fontSize != null ? { fontSize: num(input.fontSize, 6, 512) } : {}),
     ...(drawings.includes(kind) && input.rotation != null ? { rotation: num(input.rotation, -360, 360) } : {}),
     ...(template ? { template: true } : {}),
+    ...(template && input.volume === false ? { volume: false } : {}),
+    ...(template && input.elevation != null ? { elevation: +num(input.elevation, -100, 100).toFixed(2) } : {}),
+    ...(template && ['rect', 'ring', 'beam'].includes(kind) && input.thickness != null
+      ? { thickness: +num(input.thickness, 0.01, 100).toFixed(2) } : {}),
     dash: strokeDash(input.dash ?? 'solid'),
     fill: !!input.fill,
     open: !!input.open,
@@ -534,6 +542,18 @@ export function edit(
   }
   allow(gm)
   if (op === 'battle') manageBattle(scene, input)
+  else if (op === 'backdrop') {
+    const bg = input.backdrop
+    requireThat(bg && typeof bg === 'object')
+    const version = scene.backdrop?.version ?? 0
+    fresh(bg.version === version)
+    const source = (value: string) => value === '' || Object.keys(backdropMaterials).includes(value)
+      ? value : attachmentUrl(value)
+    scene.backdrop = {
+      far: source(bg.far), near: source(bg.near), nearOpacity: num(bg.nearOpacity, 0, 1), dim: num(bg.dim, 0, 1),
+      parallax: num(bg.parallax, 0, 1), version: version + 1,
+    }
+  }
   else if (op === 'grid') scene.grid = grid(input.grid)
   else if (op === 'lighting') {
     // Older clients send both lighting fields without a master switch.
