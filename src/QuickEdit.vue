@@ -24,6 +24,7 @@ const toggles = reactive<Partial<Record<Effect, boolean>>>({})
 const keys = Object.keys(effects) as Effect[]
 const numeric = [
   ['size', '尺寸', 0.25, 20], ['rotation', '角度', -360, 360], ['layer', '层级', -999, 999],
+  ['elevation', '高度（格）', -100, 100],
   ['light', '明亮', 0, 100], ['dim', '微光', 0, 100], ['sight', '视野', 0, 100],
   ['angle', '视角', 1, 360], ['modifier', '先攻修正', -999, 999],
 ] as const
@@ -157,7 +158,7 @@ onBeforeUnmount(() => {
           :placeholder="mixed(key) ? '不同' : ''" @input="patch[key] = ($event.target as HTMLInputElement).value" />
       </label>
       <div class="numbers">
-        <label v-for="[key, label, min, max] in numeric.slice(0, 3)" :key="key">{{ label }}
+        <label v-for="[key, label, min, max] in numeric.slice(0, 4)" :key="key">{{ label }}
           <input type="number" :value="current(key)" :min="min" :max="max" step="any"
             :placeholder="mixed(key) ? '不同' : ''" @input="setNumber($event, patch, key)" />
         </label>
@@ -170,7 +171,7 @@ onBeforeUnmount(() => {
       <details>
         <summary>{{ gm ? '光照、视野与先攻' : '光照' }}</summary>
         <div class="numbers">
-          <label v-for="[key, label, min, max] in numeric.slice(3, gm ? 8 : 5)" :key="key">{{ label }}
+          <label v-for="[key, label, min, max] in numeric.slice(4, gm ? 9 : 6)" :key="key">{{ label }}
             <input type="number" :value="current(key)" :min="min" :max="max" step="any"
               :placeholder="mixed(key) ? '不同' : ''" @input="setNumber($event, patch, key)" />
           </label>
@@ -216,6 +217,7 @@ button { padding: 5px 7px; }
 .effects button.active { color: var(--effect); box-shadow: inset 0 0 0 1px var(--effect); background: #0e1413; }
 .mixed { border-bottom: 2px dashed var(--mint); }
 .numbers { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 4px 0; }
+.quick > .numbers { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .numbers label { display: grid; gap: 3px; color: #c8d2d0; font-size: 12px; }
 .quick label input { max-width: 72%; }
 .numbers label input { max-width: 100%; }

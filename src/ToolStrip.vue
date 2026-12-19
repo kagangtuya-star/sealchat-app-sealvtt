@@ -44,7 +44,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section ref="strip" class="float strip" :class="{ placed: position, 'below-combat': combat, drawing: tool === 'brush', walls: tool === 'wall' }" :style="position">
+  <section ref="strip" class="float strip" :class="{ placed: position, 'below-combat': combat, drawing: tool === 'brush', walls: tool === 'wall', templates: tool === 'cone' }" :style="position">
     <div class="row">
       <button class="grip" title="移动工具条" aria-label="移动工具条" @pointerdown="start"
         @pointermove="drag && place($event.clientX - drag.dx, $event.clientY - drag.dy)"
@@ -119,7 +119,7 @@ onBeforeUnmount(() => {
   .strip button { width: 30px; }
 }
 @media (max-width: 635px) {
-  .walls .strip-options { flex: 1 1 100%; order: 1; }
+  :is(.walls, .templates) .strip-options { flex: 1 1 100%; order: 1; }
   .strip button { width: 28px; }
   .drawing .strip-options { display: grid; grid-template-columns: repeat(6, 1fr); justify-items: center; }
   .strip-settings { gap: 3px 6px; padding-inline: 0; }

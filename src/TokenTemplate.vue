@@ -4,6 +4,7 @@ import type { connection } from './connection'
 import { ancestors, managerFields, resolvePreset, ringStyles, tokenDefaults,
   type Asset, type Piece, type TokenDefaults, type TokenFolder } from './model'
 import Icon from './Icon.vue'
+import StandeeField from './StandeeField.vue'
 
 const props = defineProps<{
   api: ReturnType<typeof connection>
@@ -22,12 +23,14 @@ const name = ref(props.saveAs ? (props.piece!.name.slice(0, 60) + ' 副本') : f
 const destination = ref(props.saveAs && !first.owner ? '' : props.assets?.[0].folderId || '')
 const dialog = ref<HTMLDialogElement>()
 const saving = ref(false)
+const uploadingArt = ref(false)
 const error = ref('')
 type Key = keyof TokenDefaults
 type Field = [Key, string, string, number?, number?]
 const groups: [string, Field[]][] = [
   ['基础', [['size', '尺寸（格）', 'number', .25, 20], ['rotation', '旋转（°）', 'number', -360, 360],
-    ['layer', '层级', 'number', -999, 999], ['ring', '状态环', 'select'], ['color', '环颜色', 'color'],
+    ['elevation', '高度（格）', 'number', -100, 100], ['layer', '层级', 'number', -999, 999],
+    ['ring', '状态环', 'select'], ['color', '环颜色', 'color'],
     ['label', '文字标签', 'text'], ['mark', '状态标记', 'text']]],
   ['光照', [['lit', '携带光源', 'checkbox'], ['light', '明亮半径（格）', 'number', 0, 100],
     ['dim', '微光半径（格）', 'number', 0, 100], ['lightColor', '光源颜色', 'color']]],
@@ -39,6 +42,8 @@ const keys = (Object.keys(tokenDefaults()) as Key[]).filter(k => manager || !man
 const patch = ref<Partial<Record<Key, TokenDefaults[Key] | null>>>({})
 if (props.piece) {
   for (const k of keys) patch.value[k] = k === 'ring' ? props.piece.ring ?? 'none' : props.piece[k]
+  patch.value.standee = props.piece.standee || ''
+  patch.value.elevation = props.piece.elevation || 0
   patch.value.bars = props.piece.bars.filter(b => manager || !b.private).map(b => ({ ...b, value: b.max }))
 }
 const parent = (t: Asset | TokenFolder) => props.saveAs
@@ -73,7 +78,7 @@ function addBar() {
   bars.push({ name: ['HP', 'MP', '护盾'][bars.length] || '资源', value: 10, max: 10, color: '#ff8676' })
 }
 async function save() {
-  if (saving.value) return
+  if (saving.value || uploadingArt.value) return
   saving.value = true
   const result = await props.api.update({
     op: 'tokenPreset', catalogRevision, folderId: props.folder?.id, ids: props.assets?.map(a => a.id),
@@ -105,6 +110,13 @@ onMounted(() => dialog.value?.showModal())
             <img loading="lazy" :src="assets[0].portrait" :alt="assets[0].name" />
           </details>
           <label v-if="single">名称<input v-model="name" required maxlength="64" /></label>
+          <StandeeField :api="api" :value="values[0].standee" :portrait="single ? assets?.[0].portrait : undefined"
+            :mixed="mixed('standee')" @change="patch.standee = $event" @busy="uploadingArt = $event">
+            <button type="button" :title="origin('standee')" aria-label="沙盘造型：恢复继承"
+              :disabled="uploadingArt || !custom('standee')" @click="patch.standee = null">
+              <Icon v-if="custom('standee')" name="rotate-ccw" :size="14" /><small v-else>继承</small>
+            </button>
+          </StandeeField>
           <label v-if="saveAs">文件夹<select v-model="destination">
             <option value="">我的上传</option>
             <option v-for="f in tree" :key="f.id" :value="f.id">{{ ancestors(tree, f.id).map(n => n.name).join(' / ') }}</option>
@@ -155,7 +167,7 @@ onMounted(() => dialog.value?.showModal())
           <button type="button" @click="keys.forEach(k => patch[k] = null)">恢复继承</button>
           <span class="grow" />
           <button type="button" :disabled="saving" @click="emit('close')">取消</button>
-          <button class="primary" :disabled="saving || (single && !name.trim())">保存模板</button>
+          <button class="primary" :disabled="saving || uploadingArt || (single && !name.trim())">保存模板</button>
         </footer>
       </form>
     </dialog>
