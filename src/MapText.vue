@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { clamp, type Mark } from './model'
 import { fontSize, textLayout } from './markGeometry'
 import { noteInk, type Camera } from './render'
+import { projection } from './projection'
 import Icon from './Icon.vue'
 
 const props = defineProps<{ mark: Mark; cam: Camera }>()
@@ -11,7 +12,8 @@ const field = ref<HTMLTextAreaElement>()
 const layout = computed(() => {
   const { mark, cam } = props
   const box = textLayout(mark)
-  const inline = mark.id && fontSize(mark) * cam.z >= 12 && box.width * cam.z < innerWidth - 24 &&
+  const anchor = projection(cam).project(box)
+  const inline = cam.pitch === 90 && mark.id && fontSize(mark) * cam.z >= 12 && box.width * cam.z < innerWidth - 24 &&
     box.height * cam.z < innerHeight * 0.6
   const size = inline ? fontSize(mark) * cam.z : clamp(fontSize(mark) * cam.z, 15, 48)
   const scale = size / fontSize(mark)
@@ -19,8 +21,8 @@ const layout = computed(() => {
   const height = inline ? box.height * scale + 2 : Math.min(box.height * scale + 4, Math.max(64, innerHeight * 0.4))
   const note = mark.kind === 'note'
   return {
-    left: `${inline ? box.x * cam.z + cam.x : clamp(box.x * cam.z + cam.x, 8, innerWidth - width - 8)}px`,
-    top: `${inline ? box.y * cam.z + cam.y : clamp(box.y * cam.z + cam.y, 8, innerHeight - height - 58)}px`,
+    left: `${inline ? anchor.x : clamp(anchor.x, 8, innerWidth - width - 8)}px`,
+    top: `${inline ? anchor.y : clamp(anchor.y, 8, innerHeight - height - 58)}px`,
     transform: inline ? `rotate(${mark.rotation || 0}deg)` : undefined,
     transformOrigin: `${box.pad * scale}px ${(box.pad + fontSize(mark)) * scale}px`,
     width: `${width}px`, height: `${height}px`,

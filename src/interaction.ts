@@ -3,7 +3,9 @@ import type { connection } from './connection'
 import type { Numbering, Placement } from './deployment'
 import { doorAt, effectiveMarks, hitDrawing, layerOf, pieceLayout, render, snap, type Overlay } from './render'
 import { snapCorner } from './gridGeometry'
+import { anchorAt, defaultView, fitZoom, pieceAnchor, poses, projection, viewAngles, type Camera, type View } from './projection'
 import { corners, markHandle, transformMark } from './markGeometry'
+import { volumeOffset } from './spatial'
 import { appendWaypoint, pathBlocked, resolveMove, wallColliders, type Waypoint } from './collision'
 import { wallCapacity } from './geometry'
 import { groupDelta, inLayer, inside, inSelectionBox, joinedWalls, layerHit, transformedPoints, type LayerChange } from './layerSelection'
@@ -99,7 +101,17 @@ export type QuickMenu = Point & Omit<TokenHit, 't'> & { tokens: Piece[]; form?: 
 export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTMLCanvasElement | undefined>) {
   const { state, update, live, call, tell } = api
   const gm = computed(() => !!state.value?.gm && !state.value.preview)
-  const cam = reactive({ x: 0, y: 0, z: 1 })
+  const view = reactive(defaultView())
+  try {
+    const data = JSON.parse(localStorage.getItem('sealchat-vtt.view') || '{}')
+    if (['top', 'tilted', 'isometric'].includes(data.mode)) view.mode = data.mode
+    if (Number.isInteger(data.turn)) view.turn = (data.turn % 4 + 4) % 4
+    if (Number.isFinite(data.pitch)) view.pitch = clamp(data.pitch, 25, 70)
+    view.walls = data.walls !== false
+    view.cutaway = data.cutaway !== false
+    view.backdrop = data.backdrop !== false
+  } catch { /* Sandboxed embeds can keep preferences in memory. */ }
+  const cam = reactive<Camera>({ x: 0, y: 0, z: 1, ...viewAngles(view), walls: view.walls, cutaway: view.cutaway })
   const chaseSpeed = ref(defaultChaseSpeed)
   const over = reactive<Overlay>({
     layer: 'play',
@@ -109,6 +121,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     drag: {},
     committing: {},
     measure: [],
+    spatial: false,
     live: { moving: [], signals: [] },
     hover: '',
     hoverDoor: undefined,
@@ -121,6 +134,12 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     menu = ref<QuickMenu>(),
     draft = ref<Piece>()
   const wallDash = ref('solid')
+  const ruler = reactive({ snap: true, append: false, start: 0, end: 0 })
+  function undoMeasure() {
+    if (gesture) return
+    if (over.measure.length <= 2) over.measure = []
+    else over.measure.pop()
+  }
   function setWallDash(dash: string) {
     wallDash.value = dash
     if (mode.value === 'wallPath' && over.draft) over.draft.dash = dash
@@ -131,6 +150,9 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     fill: false,
     templateFill: true,
     templateSnap: true,
+    volume: true,
+    elevation: 0,
+    thickness: 1,
     // Caption for the next area template; the field edits the selected template instead.
     caption: '',
     dash: 'solid',
@@ -178,7 +200,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     id => over.hud = id)
   const grid = computed(() => over.grid || state.value!.scene.grid)
   const center = () => ({ x: (canvas.value?.clientWidth || 0) / 2, y: (canvas.value?.clientHeight || 0) / 2 })
-  const world = (p: Point) => ({ x: (p.x - cam.x) / cam.z, y: (p.y - cam.y) / cam.z })
+  const plane = computed(() => projection(cam))
+  const world = (p: Point) => plane.value.unproject(p)
   const bounded = (p: Point) => ({
     x: clamp(p.x, 0, state.value!.board.width),
     y: clamp(p.y, 0, state.value!.board.height),
@@ -211,32 +234,77 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (!frame)
       frame = requestAnimationFrame(() => {
         frame = 0
-        if (canvas.value && state.value) render(canvas.value, state.value, cam, over, redraw)
+        if (canvas.value && state.value) render(canvas.value, state.value, cam, over, displayed.value, redraw)
       })
   }
+  const flatTool = computed(() => ['grid', 'wall', 'light', 'fog'].includes(tool.value))
+  let turnFrame = 0
+  let fittingTurn = false
+  let lastRaised: View['mode'] = view.mode === 'top' ? 'tilted' : view.mode
+  function orient(instant = false, mid = center()) {
+    cancelAnimationFrame(turnFrame)
+    cancelAnimationFrame(animation)
+    const anchor = world(mid), from = { ...cam }
+    const target = viewAngles(view, flatTool.value)
+    const diff = ((target.yaw - from.yaw + 540) % 360 + 360) % 360 - 180
+    const board = state.value?.board
+    const viewport = center()
+    fittingTurn = !!board && mid.x === viewport.x && mid.y === viewport.y &&
+      (turnFrame ? fittingTurn : Math.abs(fitZoom(cam, board, mid) - cam.z) < 0.0001)
+    const end = fittingTurn && board ? fitZoom({ ...cam, ...target }, board, mid) : cam.z
+    const start = performance.now()
+    function step(now: number) {
+      const t = clamp((now - start) / 300, 0, 1)
+      const a = t * t * (3 - 2 * t)
+      cam.yaw = t === 1 ? target.yaw : from.yaw + diff * a
+      cam.pitch = from.pitch + (target.pitch - from.pitch) * a
+      cam.z = from.z + (end - from.z) * a
+      Object.assign(cam, anchorAt(cam, anchor, mid))
+      turnFrame = t < 1 ? requestAnimationFrame(step) : 0
+    }
+    if (instant || !board || (!diff && from.pitch === target.pitch) ||
+        matchMedia('(prefers-reduced-motion: reduce)').matches) step(start + 300)
+    else turnFrame = requestAnimationFrame(step)
+  }
+  function finishTurn() {
+    if (turnFrame) orient(true)
+  }
+  function setView(patch: Partial<View>, instant = false, anchor?: Point) {
+    if (gesture || pointers.size) return
+    Object.assign(view, patch)
+    if (view.mode !== 'top') lastRaised = view.mode
+    cam.walls = view.walls
+    cam.cutaway = view.cutaway
+    if ('mode' in patch || 'turn' in patch || 'pitch' in patch) orient(instant, anchor)
+    try { localStorage.setItem('sealchat-vtt.view', JSON.stringify(view)) } catch { /* Session only. */ }
+  }
+  watch(flatTool, flat => orient(flat))
   function fit() {
     if (!state.value || !canvas.value) return
+    finishTurn()
+    cancelAnimationFrame(animation)
     const { width, height } = state.value.board,
       p = center()
-    cam.z = Math.min((p.x * 2) / width, (p.y * 2) / height)
-    cam.x = p.x - (width * cam.z) / 2
-    cam.y = p.y - (height * cam.z) / 2
+    cam.z = fitZoom(cam, state.value.board, p)
+    Object.assign(cam, anchorAt(cam, { x: width / 2, y: height / 2 }, p))
   }
   function zoom(factor: number, p = center()) {
+    finishTurn()
+    cancelAnimationFrame(animation)
     const a = world(p)
     cam.z = clamp(cam.z * factor, 0.01, 10)
-    cam.x = p.x - a.x * cam.z
-    cam.y = p.y - a.y * cam.z
+    Object.assign(cam, anchorAt(cam, a, p))
   }
   function focus(p: Point, z = cam.z) {
+    finishTurn()
     cancelAnimationFrame(animation)
     const from = { ...cam },
       t = performance.now(),
-      mid = center()
+      dest = anchorAt({ ...cam, z }, p, center())
     function animate(now: number) {
       const a = 1 - Math.pow(1 - clamp((now - t) / 220, 0, 1), 3)
-      cam.x = from.x + (mid.x - p.x * z - from.x) * a
-      cam.y = from.y + (mid.y - p.y * z - from.y) * a
+      cam.x = from.x + (dest.x - from.x) * a
+      cam.y = from.y + (dest.y - from.y) * a
       cam.z = from.z + (z - from.z) * a
       if (a < 1) animation = requestAnimationFrame(animate)
     }
@@ -249,8 +317,21 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       over.selectedMark = undefined
       menu.value = undefined
       over.selected = [p.id]
-      focus(p)
+      const pose = displayed.value.find(v => v.t.id === id)
+      focus(pose && p.elevation ? world({ x: pose.body.x, y: (pose.body.y + pose.ground.y) / 2 }) : p)
     }
+  }
+  function closeUp() {
+    if (gesture || pointers.size) return
+    const target = displayed.value.find(p => p.t.id === over.selected[0])
+    if (!target) return fit()
+    finishTurn()
+    const t = target.t
+    const z = clamp(Math.max(cam.z, 56 / (t.size * grid.value.size)), .01, 10)
+    const pose = pieceAnchor(t, t.size * grid.value.size * .46 * z, !!t.standee, plane.value,
+      (t.elevation || 0) * grid.value.size * z)
+    const offset = (pose.ground.y - pose.body.y) / 2
+    focus(world({ x: pose.ground.x, y: pose.ground.y - offset * cam.z / z }), z)
   }
   function signal(kind: string, p: Point, points?: Point[], echo = true) {
     if (!state.value?.canEdit || state.value.preview) return
@@ -287,6 +368,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     menu.value = undefined
     if (t) {
       draft.value = copy(t)
+      draft.value.elevation ??= 0
       panel.value = 'piece'
     }
   }
@@ -311,6 +393,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       angle,
     } = t
     const res = await patch(t, {
+      standee: t.standee || '',
+      elevation: t.elevation ?? 0,
       name,
       label,
       size,
@@ -330,10 +414,39 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     space = false,
     alt = false,
     clipboard: string[] = [],
-    pinch = 0,
     poly: Point[] = [],
     trail: Point[] = []
   const pointers = new Map<number, Point>()
+  function pinch() {
+    const [a, b] = pointers.values()
+    return { span: distance(a, b), angle: Math.atan2(b.y - a.y, b.x - a.x),
+      center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }
+  }
+  let pinchStart: ReturnType<typeof pinch> | undefined
+  let restoreTouch: (() => void) | undefined
+  function beginTouch() {
+    const selected = over.selected, mark = over.selectedMark, layerIds = over.layerIds
+    const measure = over.measure.slice(), vertices = poly.slice(), draft = poly.length ? over.draft : undefined
+    restoreTouch = () => {
+      over.selected = selected
+      over.selectedMark = mark
+      over.layerIds = layerIds
+      over.measure = measure
+      poly = vertices
+      over.draft = draft
+    }
+  }
+  function cancelTouch() {
+    const restore = restoreTouch
+    const navigating = !!pinchStart || (gesture?.kind === 'pan' && gesture.anchor)
+    if (navigating) {
+      pinchStart = undefined
+      gesture = null
+      return
+    }
+    cancel()
+    restore?.()
+  }
   const commits = new Map<string, Promise<boolean>>()
   let generation = 0
   const collisionMap = computed((): Collider[] => {
@@ -342,6 +455,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   })
   const activeColliders = () => collisionMap.value
   function cancel() {
+    restoreTouch = undefined
+    pinchStart = undefined
     over.destination = undefined
     over.blocked = false
     clearTimeout(long)
@@ -391,6 +506,11 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     over.selectedMark = undefined
     if (name !== 'select') over.selected = []
     if (tool.value !== name) {
+      if (name === 'measure') {
+        over.spatial = view.mode !== 'top'
+        ruler.append = false
+        ruler.start = ruler.end = 0
+      }
       over.grid = name === 'grid' ? copy(state.value!.scene.grid) : undefined
       if (name === 'weather') resetWeather()
       else over.weather = undefined
@@ -399,32 +519,117 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     mode.value = sub
     panel.value = ''
   }
-  function tokenHit(p: Point): TokenHit | undefined {
-    for (const piece of [...state.value!.scene.pieces].reverse().sort((a, b) => b.layer - a.layer)) {
-      const t = predicted(piece)
-      const dx = (p.x - t.x) * cam.z, dy = (p.y - t.y) * cam.z
-      const { radius, barTop, barWidth, row, markY, labelY } = pieceLayout(t, grid.value, cam.z, state.value!.scene.battle.current === t.id)
-      const aspect = t.aspect || 1
-      if (Math.hypot(dx / Math.min(1,aspect), dy * Math.max(1,aspect)) <= radius + 2) return { t }
-      const bar = Math.floor((dy - barTop) / row)
-      if (Math.abs(dx) <= barWidth / 2 && bar >= 0 && bar < t.bars.length) return { t, bar }
-      if (Math.abs(dx) <= Math.max(32, radius)) {
-        if (t.label && t.label !== t.name && Math.abs(dy - labelY) < 11) return { t, field: 'label' }
-        if (t.mark && Math.abs(dy - markY) < 11) return { t, field: 'mark' }
-      }
-    }
+  const displayed = computed(() => state.value ? poses(state.value, over, grid.value, cam, plane.value) : [])
+  const activePose = computed(() => {
+    const battle = state.value?.scene.battle
+    return battle?.ids.length ? displayed.value.find(p => p.t.id === battle.current) : undefined
+  })
+  const heightTools = computed(() => cam.pitch < 90 && mode.value === 'select' && !panel.value && !menu.value?.form &&
+    state.value?.canEdit && !state.value.preview && selected.value.length > 0 &&
+    selected.value.every(t => (gm.value || !t.locked) && !over.committing[t.id] && !over.drag[t.id] &&
+      displayed.value.some(p => p.t.id === t.id)))
+  // Build each batch after the preceding acknowledgement so rapid steps use the new versions.
+  let heightQueue = Promise.resolve()
+  function adjustHeight(value: number, relative = true) {
+    if (!heightTools.value || gesture || !Number.isFinite(value)) return
+    const ids = new Set(over.selected), current = generation
+    heightQueue = heightQueue.then(async () => {
+      if (generation !== current || !state.value) return
+      const targets = state.value.scene.pieces.filter(t => ids.has(t.id))
+      if (targets.length !== ids.size || targets.some(t => !gm.value && t.locked)) return
+      const items = targets.flatMap(t => {
+        const start = t.elevation || 0
+        const elevation = +clamp(relative ? start + value : value, -100, 100).toFixed(2)
+        return elevation === start ? [] : [{ id: t.id, version: t.version, patch: { elevation } }]
+      })
+      if (items.length) await update({ op: 'batch', items })
+    })
+    return heightQueue
   }
-  function handleAt(p: Point) {
+  const overlaps = ref<string[]>([])
+  let cycled = ''
+  function clearStack() {
+    cycled = ''
+    overlaps.value = []
+  }
+  watch([tool, () => cam.yaw, () => cam.pitch], clearStack)
+  function cyclePiece() {
+    const ids = overlaps.value.filter(id => displayed.value.some(p => p.t.id === id))
+    if (ids.length < 2) return
+    cycled = ids[(ids.indexOf(over.selected[0]) + 1) % ids.length]
+    over.selected = [cycled]
+    over.hover = cycled
+    menu.value = undefined
+  }
+  function tokenHit(p: Point, record = false, bodyOnly = false, touch = false): TokenHit | undefined {
+    const list = displayed.value
+    const hits: TokenHit[] = []
+    const preferred = plane.value.rise && over.selected.length === 1 && over.selected[0] === cycled ? cycled : ''
+    for (let i = list.length - 1; i >= 0; i--) {
+      const pose = list[i], { t, body, foot, ground, height } = pose
+      const dx = p.x - body.x, dy = p.y - body.y
+      const { radius, barTop, barWidth, row, markY, labelY } = pieceLayout(t, grid.value, cam.z, state.value!.scene.battle.current === t.id, pose)
+      const aspect = t.aspect || 1
+      const bodyHit = t.standee && plane.value.rise
+        ? Math.abs(dx) <= radius + 2 && Math.abs(dy) <= height + 2
+        : Math.hypot(dx / Math.min(1,aspect), dy * Math.max(1,aspect)) <= radius + 2
+      const baseHit = plane.value.rise && (Math.hypot(dx, (p.y - foot.y) / plane.value.squash) <= radius + 2 ||
+        (ground !== foot && Math.hypot(dx, (p.y - ground.y) / plane.value.squash) <= pose.shadow + 2))
+      const bar = Math.floor((dy - barTop) / row)
+      if (bodyHit || baseHit) hits.push({ t })
+      else if (!bodyOnly && over.hud !== t.id) {
+        if (Math.abs(dx) <= barWidth / 2 && bar >= 0 && bar < t.bars.length) hits.push({ t, bar })
+        else if (Math.abs(dx) <= Math.max(32, radius)) {
+          if (t.label && t.label !== t.name && Math.abs(dy - labelY) < 11) hits.push({ t, field: 'label' })
+          else if (t.mark && Math.abs(dy - markY) < 11) hits.push({ t, field: 'mark' })
+        }
+      }
+      if (hits.length && (!plane.value.rise || (!record && (!preferred || t.id === preferred)))) break
+    }
+    // Expand a small touch target only if no adjacent token was hit directly.
+    if (touch && !hits.length && plane.value.rise) {
+      let best = 18, nearest: Piece | undefined
+      for (let i = list.length - 1; i >= 0; i--) {
+        const pose = list[i]
+        const d = Math.min(distance(p, pose.body), distance(p, pose.foot))
+        if (d < best) {
+          best = d
+          nearest = pose.t
+        }
+      }
+      if (nearest) hits.push({ t: nearest })
+    }
+    const hit = preferred && hits.find(h => h.t.id === preferred)
+    if (record) {
+      if (!hit) cycled = ''
+      overlaps.value = hits.map(h => h.t.id)
+    }
+    return hit || hits[0]
+  }
+  function rulerTarget(e: PointerEvent, client: Point) {
+    if (!over.spatial || !ruler.snap || e.ctrlKey || e.metaKey) return
+    const t = tokenHit(client, false, true, e.pointerType === 'touch')?.t
+    if (t) return { x: t.x, y: t.y, elevation: t.elevation || 0 }
+  }
+  function rulerEnd(e: PointerEvent, client: Point, p: Point) {
+    if (!over.measure.length) return
+    over.measure[over.measure.length - 1] = rulerTarget(e, client) || { ...p, elevation: ruler.end }
+  }
+  function markPointer(m: Mark, client: Point) {
+    return world({ x: client.x, y: client.y - volumeOffset(m, plane.value, grid.value.size * cam.z) })
+  }
+  function handleAt(p: Point, touch = false) {
     if (!over.handles) return
-    const t = selected.value[0]
-    if (!t) return
-    const { corner } = pieceLayout(t, grid.value, cam.z)
-    return corners.find(a => Math.abs((p.x - t.x) * cam.z - a.x * corner) <= 8 &&
-      Math.abs((p.y - t.y) * cam.z - a.y * corner) <= 8)
+    const pose = displayed.value.find(v => v.t.id === over.selected[0])
+    if (!pose) return
+    const { corner } = pieceLayout(pose.t, grid.value, cam.z, false, pose)
+    const tolerance = touch ? Math.min(15, corner * .56) : 8
+    return corners.find(a => Math.abs(p.x - pose.body.x - a.x * corner) <= tolerance &&
+      Math.abs(p.y - pose.body.y - a.y * corner) <= tolerance)
   }
   function drawingAt(p: Point, labelsOnly = false) {
     return [...marks.value].reverse().find(m => m.id && !m.id.startsWith('~') &&
-      (labelsOnly ? isText(m) : !privileged(m)) && hitDrawing(m, p, cam.z))
+      (labelsOnly ? isText(m) : !privileged(m)) && hitDrawing(m, p, cam.z, plane.value, grid.value))
   }
   let serial = 0
   const writes = new Map<string, Promise<boolean>>()
@@ -512,9 +717,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (poly.length) return finish()
     if (mode.value === 'select') {
       const client = { x: e.clientX, y: e.clientY }
-      const pt = world(client)
-      if (doorAt(state.value, over.layer || 'play', pt, cam.z)) return
-      const hit = tokenHit(pt)
+      if (doorAt(state.value, over.layer || 'play', client, cam, over.live)) return
+      const hit = tokenHit(client)
       if (hit) return quick(client, hit, true)
     }
   }
@@ -530,7 +734,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     }
     if (over.layer !== 'play') return
     const client = { x: e.clientX, y: e.clientY }
-    const hit = tokenHit(world(client))
+    const hit = tokenHit(client)
     if (hit) quick(client, hit)
   }
   function makeMark(p: Point): Mark {
@@ -549,6 +753,10 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       text: tool.value === 'cone' ? ink.caption.trim().slice(0, 32) : '',
       ...(kind === 'text' || kind === 'note' ? { fontSize: ink.fontSize } : {}),
       template: tool.value === 'cone',
+      ...(tool.value === 'cone' ? {
+        volume: ink.volume, elevation: ink.elevation,
+        ...(['ring', 'rect', 'beam'].includes(kind) ? { thickness: ink.thickness } : {}),
+      } : {}),
       open: false,
       version: 0,
     }
@@ -608,28 +816,38 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   }
   function down(e: PointerEvent) {
     if (!state.value) return
+    finishTurn()
     alt = e.altKey
     const editing = !!over.editing
     finishCaption()
     finishText()
     cancelAnimationFrame(animation)
     const client = { x: e.clientX, y: e.clientY }
+    const touch = e.pointerType === 'touch'
     pointers.set(e.pointerId, client)
     canvas.value!.setPointerCapture(e.pointerId)
     if (pointers.size > 1) {
-      cancel()
-      pinch = distance(...(Array.from(pointers.values()).slice(0, 2) as [Point, Point]))
+      if (pointers.size === 2) {
+        cancelTouch()
+        if (touch) pinchStart = pinch()
+      } else if (pinchStart) pinchStart.span = 0
       return
     }
+    if (touch) beginTouch()
     const p = position(e)
     const start = { p, client, cam: { ...cam }, kind: mode.value }
+    // Let a second finger turn a pending tap into navigation without a write.
+    const tap = (action: () => void) => {
+      if (touch) gesture = { ...start, kind: 'tap', action }
+      else action()
+    }
     if (e.button === 2) {
       menu.value = undefined
       gesture = { ...start, kind: 'pan', right: true }
       return
     }
     // The HUD stays open while its token is resized from a corner.
-    const resizing = menu.value && !menu.value.form && mode.value === 'select' && handleAt(world(client))
+    const resizing = menu.value && !menu.value.form && mode.value === 'select' && handleAt(client, touch)
     if ((menu.value || panel.value) && !resizing) {
       panel.value = ''
       menu.value = undefined
@@ -641,15 +859,31 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     }
     const active = selectedMark.value
     const point = world(client)
-    const handle = active ? markHandle(active, point, cam.z) : -1
+    const handle = active ? markHandle(active, client, cam.z, plane.value, grid.value, touch) : -1
     function pick(m: Mark, handle = -1) {
       over.selected = []
       over.selectedMark = m.id
-      gesture = { ...start, p: point, kind: 'moveMark', mark: m, handle }
+      gesture = { ...start, p: markPointer(m, client), kind: 'moveMark', mark: m, handle }
       over.draft = copy(m)
     }
     if (active && handle >= 0) return pick(active, handle)
     if (editing) return
+    // The corners around a rotated board are scenery, not an extension of its edge cells.
+    const outside = plane.value.rise && (p.x !== point.x || p.y !== point.y)
+    if (mode.value === 'measure') {
+      const target = rulerTarget(e, client)
+      if (!outside || target) {
+        const q = target || { ...p, elevation: ruler.start }
+        if (!over.measure.length || !(e.shiftKey || ruler.append)) over.measure = [q]
+        over.measure.push({ ...q })
+        gesture = start
+        return
+      }
+    }
+    if (outside && mode.value !== 'select') {
+      gesture = { ...start, kind: 'pan' }
+      return
+    }
     if (tool.value === 'brush' && !poly.length && !['erase', 'moveMark'].includes(mode.value)) {
       const hit = drawingAt(point, true)
       if (hit) return pick(hit)
@@ -657,7 +891,6 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     }
     if (tool.value === 'cone' && mode.value !== 'moveMark') over.selectedMark = undefined
     const add = additive.value || e.shiftKey || e.metaKey || e.ctrlKey
-    const touch = e.pointerType === 'touch'
     if (mode.value === 'selectLayer') {
       const { hit, handle } = layerTarget(point, touch)
       if (!hit) {
@@ -674,16 +907,16 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       return
     }
     if (mode.value === 'select') {
-      const corner = handleAt(world(client))
+      const corner = handleAt(client, touch)
       if (!corner) {
-        const door = doorAt(state.value, over.layer || 'play', world(client), cam.z)
+        const door = doorAt(state.value, over.layer || 'play', client, cam, over.live)
         if (door) {
           over.selectedMark = undefined
-          void update({ op: 'toggleDoor', id: door.id, version: door.version })
+          tap(() => void update({ op: 'toggleDoor', id: door.id, version: door.version }))
           return
         }
       }
-      const hit = tokenHit(world(client))
+      const hit = tokenHit(client, true, false, touch)
       const t = corner ? selected.value[0] : hit?.t
       over.selectedMark = undefined
       if (t) {
@@ -698,32 +931,30 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
           gesture = { ...start, kind: 'bar', hit }
           return
         }
-        if (e.pointerType === 'touch')
+        if (touch && !corner)
           long = window.setTimeout(() => {
             cancel()
-            context(e)
+            if (hit) quick(client, hit)
           }, 480)
         if (!gm.value && selected.value.some((t) => t.locked)) return
         const items = selected.value.map(({ id, x, y, version }) => ({ id, x, y, version }))
         const paths = items.map(({ x, y }) => [{ x, y }])
-        gesture = { ...start, items, paths, freeMove: false, corner, tokenId: t.id, size: t.size, kind: 'token',
+        gesture = { ...start, p: point, items, paths, freeMove: false, corner, tokenId: t.id, size: t.size, kind: 'token',
           id: `${performance.now()}:${e.pointerId}`, board: state.value.board.id, generation,
           before: [...new Set(items.map(t => commits.get(t.id)).filter(Boolean))] }
       } else {
+        if (outside && !boxMode.value && !add) {
+          gesture = { ...start, kind: 'pan', tokens: true }
+          return
+        }
         const m = !add && !boxMode.value && drawingAt(world(client))
         if (m) return pick(m)
         gesture = { ...start, kind: touch && !boxMode.value ? 'pan' : 'box', add, tokens: true }
       }
       return
     }
-    if (mode.value === 'measure') {
-      if (!e.shiftKey && over.measure.length > 1) over.measure = []
-      over.measure.push(p)
-      over.measure.push(p)
-      gesture = start
-      return
-    }
     if (tool.value === 'ping') {
+      if (mode.value === 'ping') return tap(() => signal('ping', p))
       trail = [p]
       signal(mode.value, p)
       gesture = start
@@ -750,13 +981,13 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
         )
       if (!m) return
       if (mode.value === 'moveMark') return pick(m)
-      void update({
+      tap(() => void update({
         op: 'draw',
         id: m.id,
         version: m.version,
         remove: mode.value === 'erase',
         mark: { ...m, open: !m.open },
-      })
+      }))
       return
     }
     if (['text', 'note'].includes(mode.value)) {
@@ -767,14 +998,16 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       const wall = mode.value === 'wallPath'
       if (wall && poly.length && distance(poly[poly.length - 1], p) < 2 / cam.z) return
       if (wall && poly.length > wallCapacity(state.value.scene.marks)) return tell('墙段已达上限')
-      if (poly.length > 2 && distance(poly[0], p) < 10 / cam.z) {
-        if (wall) poly.push(poly[0])
-        finish()
-        return
+      if (poly.length > 2 && distance(plane.value.project(poly[0]), client) < (touch ? 16 : 10)) {
+        return tap(() => {
+          if (wall) poly.push(poly[0])
+          finish()
+        })
       }
-      poly.push(p)
-      over.draft = { ...makeMark(p), points: [...poly, p] }
-      return
+      return tap(() => {
+        poly.push(p)
+        over.draft = { ...makeMark(p), points: [...poly, p] }
+      })
     }
     gesture = start
     over.draft = makeMark(tool.value === 'cone' ? templatePoint(p, e) : p)
@@ -797,25 +1030,31 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (!state.value) return
     alt = e.altKey
     const client = { x: e.clientX, y: e.clientY }
-    if (pointers.has(e.pointerId)) pointers.set(e.pointerId, client)
     if (pointers.size > 1) {
-      const [a, b] = pointers.values(),
-        d = distance(a, b)
-      if (pinch > 0) zoom(d / pinch, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
-      pinch = d
+      if (!pointers.has(e.pointerId)) return
+      const before = pinch()
+      pointers.set(e.pointerId, client)
+      const after = pinch()
+      if (after.span < 42 && pinchStart) pinchStart.span = 0
+      if (before.span > 0 && after.span > 0) {
+        const anchor = world(before.center)
+        cam.z = clamp(cam.z * after.span / before.span, 0.01, 10)
+        Object.assign(cam, anchorAt(cam, anchor, after.center))
+      }
       return
     }
+    if (pointers.has(e.pointerId)) pointers.set(e.pointerId, client)
     const g = gesture,
       p = position(e)
     if (!g) {
       const wp = world(client)
-      const handle = handleAt(wp)
+      const handle = handleAt(client)
       const m = selectedMark.value
-      const index = m ? markHandle(m, wp, cam.z) : -1
+      const index = m ? markHandle(m, client, cam.z, plane.value, grid.value) : -1
       const corner = handle || corners[index]
       const door =
         mode.value === 'select' && state.value.canEdit && !state.value.preview && !corner
-          ? doorAt(state.value, over.layer || 'play', wp, cam.z)
+          ? doorAt(state.value, over.layer || 'play', client, cam, over.live)
           : undefined
       over.hoverDoor = door?.id
       canvas.value!.style.cursor =
@@ -829,23 +1068,18 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
             : door
               ? 'pointer'
               : ''
-      over.hover = !door && over.layer === 'play' && mode.value === 'select' ? tokenHit(wp)?.t.id || '' : ''
+      over.hover = !door && over.layer === 'play' && mode.value === 'select' ? tokenHit(client)?.t.id || '' : ''
       if (poly.length && over.draft) over.draft.points = [...poly, p]
-      if (over.cursors && (!gm.value || !state.value.mask)) signal('cursor', p)
+      if (over.cursors && (!gm.value || !state.value.mask) &&
+          (!plane.value.rise || (p.x === wp.x && p.y === wp.y))) signal('cursor', p)
       return
     }
-    if (distance(client, g.client) > 4) {
+    if (distance(client, g.client) > (e.pointerType === 'touch' ? 7 : 4)) {
       clearTimeout(long)
       g.moved = true
     }
-    const dx = p.x - g.p.x,
-      dy = p.y - g.p.y
-    if (g.kind === 'layerMove') {
-      if (g.moved) previewLayer(g, p)
-      return
-    }
-    if (g.kind === 'moveMark' && over.draft) {
-      if (g.moved) over.draft = transformMark(g.mark, g.p, world(client), g.handle, state.value.board, e.shiftKey)
+    if (g.kind === 'tap') {
+      if (g.moved) gesture = { ...g, kind: 'pan' }
       return
     }
     if (g.kind === 'pan') {
@@ -854,8 +1088,20 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       cam.y = g.cam.y + client.y - g.client.y
       return
     }
+    const pointer = g.kind === 'token' ? world(client) : p
+    const dx = pointer.x - g.p.x,
+      dy = pointer.y - g.p.y
+    if (g.kind === 'layerMove') {
+      if (g.moved) previewLayer(g, p)
+      return
+    }
+    if (g.kind === 'moveMark' && over.draft) {
+      if (g.moved) over.draft = transformMark(g.mark, g.p, markPointer(g.mark, client), g.handle, state.value.board, e.shiftKey)
+      return
+    }
     if (g.kind === 'box' || g.kind === 'calibrate') {
-      over.box = [g.p, p]
+      over.box = g.tokens ? [g.client, client] : [g.p, p]
+      over.screenBox = !!g.tokens
       return
     }
     if (g.kind === 'grid') {
@@ -863,7 +1109,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       return
     }
     if (g.kind === 'measure') {
-      over.measure[over.measure.length - 1] = p
+      rulerEnd(e, client, p)
       return
     }
     if (tool.value === 'ping') {
@@ -883,8 +1129,10 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
         const delta = ((client.x - g.client.x) * x + (client.y - g.client.y) * y) / (2 * cam.z * unit)
         const free = clamp(g.size + delta, 0.25, 20)
         const size = e.shiftKey ? clamp(Math.round(free * 2) / 2, 0.5, 20) : +free.toFixed(2)
-        const shift = (size - g.size) * unit / 2
-        const raw = bounded({ x: ref.x + x * shift, y: ref.y + y * shift })
+        const shift = (size - g.size) * unit * cam.z / 2
+        const foot = plane.value.project(ref)
+        const lift = plane.value.rise * (1.09 + (selected.value[0]?.standee ? 0.48 * plane.value.rise : 0))
+        const raw = bounded(world({ x: foot.x + x * shift, y: foot.y + (y + lift) * shift }))
         const colliders = bypass ? [] : activeColliders()
         const from = over.drag[ref.id] || ref
         const pos = colliders.length ? resolveMove(from, raw, colliders, state.value.board, false).point : raw
@@ -907,7 +1155,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (over.draft) {
       const pts = over.draft.points
       if (['brush', 'paint', 'fogBrush', 'revealBrush'].includes(g.kind)) {
-        if (distance(p, pts[pts.length - 1]) > 3 / cam.z && pts.length < 512) pts.push(p)
+        const last = pts[pts.length - 1]
+        if (distance(plane.value.project(p), plane.value.project(last)) > 3 && pts.length < 512) pts.push(p)
       } else pts[1] = over.draft.template ? templatePoint(p, e, over.draft) : p
       if (!privileged(over.draft) && performance.now() - lastSignal > 100) signal('sketch', p, pts, false)
     }
@@ -928,7 +1177,10 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (gesture !== g || !state.value) return
     const step = Math.max(0, now - g.lastStep) / 1000 * grid.value.size * chaseSpeed.value
     g.lastStep = now
-    if (advance(g, chaseSpeed.value ? step : Infinity)) g.chaseFrame = requestAnimationFrame(t => chase(g, t))
+    if (advance(g, chaseSpeed.value ? step : Infinity)) {
+      redraw()
+      g.chaseFrame = requestAnimationFrame(t => chase(g, t))
+    }
   }
   function advance(g: any, step: number, final = false) {
     const { anchor, bypass } = g
@@ -955,6 +1207,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     return moving
   }
   function commitMove(g: any) {
+    clearStack()
     // Resolve the remaining segment immediately, without waiting for animation or the lease.
     if (g.chaseFrame) {
       cancelAnimationFrame(g.chaseFrame)
@@ -971,7 +1224,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       let patch = { x: raw.x, y: raw.y, ...(raw.size !== undefined ? { size: raw.size } : {}) }
       if (raw && !g.corner && colliders.length && grid.value.snap && !g.freeMove) {
         const snapped = bounded(snap(raw, grid.value))
-        if (distance(raw, snapped) > 0.5 && !pathBlocked(raw, snapped, colliders)) {
+        const gap = distance(raw, snapped)
+        if ((gap > 0.5 || (gap > 0 && gap < 1e-7)) && !pathBlocked(raw, snapped, colliders)) {
           patch = snapped
           appendWaypoint(g.paths[i], snapped, colliders)
         }
@@ -1001,8 +1255,22 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     over.drag = {}
   }
   async function up(e: PointerEvent) {
+    if (!pointers.has(e.pointerId)) return
+    const pair = pinchStart && pointers.size === 2 ? pinch() : undefined
     pointers.delete(e.pointerId)
     clearTimeout(long)
+    restoreTouch = undefined
+    if (pair && pinchStart) {
+      const delta = pair.angle - pinchStart.angle
+      const angle = Math.atan2(Math.sin(delta), Math.cos(delta))
+      const twist = pinchStart.span >= 42 && Math.abs(angle) > Math.PI * .28 && !flatTool.value && view.mode !== 'top'
+      pinchStart = undefined
+      // Continue panning with the remaining finger without starting a new stroke.
+      const client = pointers.values().next().value
+      if (client) gesture = { client, cam: { ...cam }, kind: 'pan', moved: true,
+        twist: twist ? Math.sign(angle) : 0, anchor: pair.center }
+      return
+    }
     const g = gesture
     if (!g || !state.value) return
     if (g.kind === 'token' && g.moved) {
@@ -1010,13 +1278,24 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       return
     }
     gesture = null
+    if (g.kind === 'tap') {
+      if (!g.moved) g.action()
+      return
+    }
     if (g.kind === 'pan') {
+      if (g.twist) setView({ turn: (view.turn + g.twist + 4) % 4 }, false, {
+        x: g.anchor.x + cam.x - g.cam.x, y: g.anchor.y + cam.y - g.cam.y,
+      })
       if (g.right && !g.moved) context(e)
       if (!g.moved && !g.add && g.layer) over.layerIds = []
       if (!g.moved && !g.add && g.tokens) over.selected = []
       return
     }
     const p = position(e)
+    if (g.kind === 'measure') {
+      if (g.moved) rulerEnd(e, { x: e.clientX, y: e.clientY }, p)
+      return
+    }
     if (g.kind === 'addText') {
       over.editing = g.mark
     } else if (g.kind === 'bar') {
@@ -1040,7 +1319,9 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
           if (inSelectionBox(m, g.p, p)) ids.add(m.id)
         }
       } else if (g.moved) {
-        for (const t of state.value.scene.pieces) if (inside(t, g.p, p)) ids.add(t.id)
+        const end = { x: e.clientX, y: e.clientY }
+        for (const { t, body, foot, ground } of displayed.value)
+          if (inside(body, g.client, end) || inside(foot, g.client, end) || inside(ground, g.client, end)) ids.add(t.id)
       }
       over[key] = [...ids]
     } else if (g.kind === 'calibrate') {
@@ -1097,6 +1378,17 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       over.selected = []
       return
     }
+    if (!gesture && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !flatTool.value) {
+      if (heightTools.value && ['PageUp', 'PageDown', 'Home'].includes(e.key)) {
+        e.preventDefault()
+        const step = e.shiftKey ? 0.5 : 1
+        void adjustHeight(e.key === 'Home' ? 0 : e.key === 'PageUp' ? step : -step, e.key !== 'Home')
+        return
+      }
+      if (e.key.toLowerCase() === 'v') return setView({ mode: view.mode === 'top' ? lastRaised : 'top' })
+      if (view.mode !== 'top' && (e.key === '[' || e.key === ']'))
+        return setView({ turn: (view.turn + (e.key === ']' ? 1 : 3)) % 4 })
+    }
     if (e.key === 'Enter' && poly.length) {
       finish()
       return
@@ -1109,12 +1401,17 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       return
     }
     if (state.value.preview || !state.value.canEdit) return
+    if (mode.value === 'measure' && (e.key === 'Backspace' || shortcuts.undo(e))) {
+      e.preventDefault()
+      undoMeasure()
+      return
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && ['select', 'selectLayer'].includes(mode.value)) {
       e.preventDefault()
       if (mode.value === 'selectLayer') over.layerIds = layerMarks.value.map(m => m.id)
       else {
         over.selectedMark = undefined
-        over.selected = state.value.scene.pieces.map(t => t.id)
+        over.selected = displayed.value.map(p => p.t.id)
       }
       return
     }
@@ -1193,21 +1490,38 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   const blur = () => {
     space = false
     setAlt(false)
+    if (pointers.size) {
+      pointers.clear()
+      cancelTouch()
+    }
   }
+  let previousSize: { board: string; mid: Point } | undefined
   const resize = () => {
+    const mid = center(), board = state.value?.board
+    if (!mid.x || !mid.y || !board) return
+    const previous = previousSize
+    previousSize = { board: board.id, mid }
+    if (previous?.board === board.id) {
+      finishTurn()
+      cancelAnimationFrame(animation)
+      if (Math.abs(cam.z - fitZoom(cam, board, previous.mid)) < .0001) fit()
+      else Object.assign(cam, anchorAt(cam, world(previous.mid), mid))
+      redraw()
+      return
+    }
     fit()
     if (canvas.value && state.value && canvas.value.clientWidth < 560) {
       const t = state.value.scene.pieces[0]
       if (t) {
-        const mid = center()
         cam.z = Math.max(cam.z, Math.min(0.63, canvas.value.clientWidth / 640))
-        cam.x = mid.x - t.x * cam.z
-        cam.y = mid.y - t.y * cam.z
+        Object.assign(cam, anchorAt(cam, t, mid))
       }
     }
     redraw()
   }
-  watch([cam, over], redraw)
+  // Queue paint before the next camera animation callback, not one microtask after it.
+  watch(cam, redraw, { flush: 'sync' })
+  watch(over, redraw)
   watch(state, redraw)
   watch(live, (v) => {
     over.live = v
@@ -1224,6 +1538,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       return
     }
     const ids = new Set(v.scene.pieces.map((p) => p.id))
+    if (overlaps.value.length) overlaps.value = overlaps.value.filter(id => ids.has(id))
     if (over.layerIds.length) {
       const available = new Set(layerMarks.value.map(m => m.id))
       over.layerIds = over.layerIds.filter(id => available.has(id))
@@ -1265,6 +1580,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       writes.clear()
       panel.value = ''
       over.selected = []
+      clearStack()
       over.layerIds = []
       additive.value = boxMode.value = false
       tool.value = mode.value = 'select'
@@ -1290,6 +1606,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     window.removeEventListener('keyup', keyUp)
     window.removeEventListener('blur', blur)
     cancelAnimationFrame(frame)
+    cancelAnimationFrame(turnFrame)
     cancelAnimationFrame(animation)
     clearTimeout(localTimer)
     clearTimeout(long)
@@ -1298,8 +1615,19 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   return {
     gm,
     cam,
+    view,
+    displayed,
+    activePose,
+    heightTools,
+    adjustHeight,
+    setView,
+    flatTool,
+    overlaps,
+    cyclePiece,
     chaseSpeed,
     over,
+    ruler,
+    undoMeasure,
     tool,
     mode,
     panel,
@@ -1337,14 +1665,16 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     selectedMark,
     zoom,
     fit,
+    closeUp,
     focus,
     locate,
     signal,
     world,
     center,
     cancelPointer(e: PointerEvent) {
-      pointers.delete(e.pointerId)
-      cancel()
+      if (!pointers.has(e.pointerId)) return
+      pointers.clear()
+      cancelTouch()
     },
   }
 }

@@ -1,9 +1,10 @@
 import { getTemplatePointsInPixels } from './legacy/helpers/spellTemplates'
+import { beamWidth, volumeOffset } from './spatial'
+import type { Projection } from './projection'
 import { clamp, distance, isText, pivotOf, rotate, type Board, type Grid, type Mark, type Point } from './model'
 
 const metrics = document.createElement('canvas').getContext('2d')!
 export const fontSize = (m: Mark) => m.fontSize ?? m.width + 15
-export const beamWidth = (m: Mark) => Math.max(20, m.width * 6)
 export function textLayout(m: Mark) {
   const size = fontSize(m), line = size * 1.35, pad = size * 0.4
   const font = `600 ${size}px system-ui`
@@ -46,8 +47,17 @@ export function markFrame(m: Mark, z: number) {
   const at = (x: number, y: number) => rotate({ x: center.x + x, y: center.y + y }, center, angle)
   return { center, angle, w, h, handles: [...corners.map(p => at(p.x * w, p.y * h)), at(0, -h - 25 / z)] }
 }
-export function markHandle(m: Mark, p: Point, z: number) {
-  return markFrame(m, z).handles.findIndex(h => distance(h, p) * z <= 10)
+export function markHandle(m: Mark, client: Point, z: number, view: Projection, grid: Grid, touch = false) {
+  const p = { x: client.x, y: client.y - volumeOffset(m, view, grid.size * z) }
+  let best = touch ? 16 : 10, index = -1
+  markFrame(m, z).handles.forEach((h, i) => {
+    const d = distance(view.project(h), p)
+    if (d <= best) {
+      best = d
+      index = i
+    }
+  })
+  return index
 }
 export function transformMark(m: Mark, start: Point, p: Point, handle: number, board: Board, snap: boolean): Mark {
   const box = boxOf(m), angle = m.rotation || 0

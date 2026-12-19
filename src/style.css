@@ -26,12 +26,12 @@ canvas {
   height: 100%;
   overflow: hidden;
 }
-canvas {
-  touch-action: none;
+main {
   background-color: #151a19;
   background-image: radial-gradient(#49524f 1px, transparent 1px);
   background-size: 22px 22px;
 }
+canvas { touch-action: none; }
 canvas.weather {
   pointer-events: none;
   background: none;
@@ -324,6 +324,25 @@ i.offline {
   pointer-events: auto;
 }
 .bottom-bars .zoom, .bottom-bars .dock { margin-left: auto; }
+.view-trigger, .stack-cycle {
+  position: fixed;
+  right: calc(var(--edge) + var(--notes, 0px));
+  bottom: var(--edge);
+  z-index: 2;
+  min-height: 40px;
+  min-width: 40px;
+  background: #171d1cf5;
+  border: 1px solid #ffffff24;
+  border-radius: 8px;
+  box-shadow: 0 3px 12px #050b0b4d;
+}
+.view-trigger.raised { bottom: calc(var(--edge) + 52px); }
+.view-trigger.active, .view-trigger:hover:not(:disabled), .stack-cycle:hover:not(:disabled) {
+  background: #203b34;
+  border-color: #72edc86b;
+  color: var(--mint);
+}
+.stack-cycle { bottom: calc(var(--edge) + 100px); color: var(--mint); }
 @media (prefers-reduced-motion: no-preference) {
   .tool-list, .bottom-bars .dock, .bottom-bars .zoom, .board-name, .presence {
     animation: reveal-bar .14s ease-out;
@@ -432,6 +451,11 @@ main.compact .layer-selection input[type=number] { width: 58px; }
 .layer-selection :is(select, input, button) { min-height: 30px; padding: 3px 6px; font-size: 12px; }
 .strip .layer-selection button { width: auto; min-width: 30px; }
 .strip .layer-selection button.active { background: var(--mint); color: #132823; }
+.strip .space-switch { display: flex; gap: 2px; border-radius: 5px; background: #0e1514; padding: 2px; }
+.strip .space-switch button { width: auto; min-height: 26px; padding: 2px 7px; font-size: 12px; }
+.strip .space-switch button[aria-pressed=true], .strip .row > button.active { color: #132823; background: var(--mint); }
+.strip .spatial-options { max-width: 358px; margin-inline: auto; }
+.spatial-options output { flex: 1 0 100%; text-align: center; color: var(--mint); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .strip :where(.row, .strip-settings, .settings-group) > button { width: 30px; padding: 0; min-height: 28px; }
 .strip button.angle { width: 62px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .strip .stroke-options { gap: 2px; border-left: 1px solid var(--line); padding-left: 7px; }
@@ -656,6 +680,16 @@ button.turn {
   scrollbar-color: #737e76 transparent;
 }
 main.narrow, main.compact { --edge: 7px; }
+main.compact:has(.view-popup) :is(.altitude, .stack-cycle) { visibility: hidden; }
+main.compact .stack-cycle { min-height: 42px; min-width: 44px; }
+main.compact .tools button, main.compact .strip button:not(.grip) { touch-action: manipulation; }
+main.compact .strip:is(.drawing, .templates) .strip-options button { width: 36px; min-height: 36px; }
+main.compact .strip.drawing .strip-options { flex: 1 1 100%; order: 1; }
+main.compact .strip .space-switch button, main.compact .strip .row > button { min-height: 36px; }
+main.compact .strip .spatial-options input[type=number] { min-height: 36px; font-size: 16px; padding-inline: 3px; }
+main.compact :is(.camera-quick, .view-trigger, .bottom-bars, .altitude, .stack-cycle) {
+  margin-bottom: env(safe-area-inset-bottom, 0px);
+}
 main.narrow .combat {
   top: 56px;
   max-width: calc(100% - var(--notes) - 16px);

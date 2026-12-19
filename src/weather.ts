@@ -1,4 +1,5 @@
 import { clamp, defaultWeather, maskSize, type Board, type Point, type Weather, type WeatherKind, type WeatherLayer } from './model'
+import { projection, type Camera, type Projection } from './projection'
 
 // Animated weather lives on its own canvas so the scene canvas keeps redrawing only on change.
 // Particles are screen-space (their density follows the viewport, not the zoom); fog, cloud
@@ -6,7 +7,6 @@ import { clamp, defaultWeather, maskSize, type Board, type Point, type Weather, 
 
 export type WeatherQuality = 0 | 1 | 2
 export type WeatherPrefs = { enabled: boolean; quality: WeatherQuality; reduceFlash: boolean }
-type Camera = Point & { z: number }
 export type WeatherSource = {
   weather?: Weather
   cam: Camera
@@ -183,7 +183,7 @@ function bolt(seed: number, board: Board, branched: boolean): Pick<Bolt, 'main' 
 export function weatherEngine(el: HTMLCanvasElement, source: () => WeatherSource | undefined) {
   const c = el.getContext('2d')!
   const lives = new Map<WeatherKind, Live>()
-  const splashes: { x: number; y: number; age: number }[] = []
+  const splashes: { point: Point; age: number }[] = []
   const bolts: Bolt[] = []
   const strikes: number[] = []
   const motion = matchMedia('(prefers-reduced-motion: reduce)')
@@ -197,12 +197,14 @@ export function weatherEngine(el: HTMLCanvasElement, source: () => WeatherSource
     slow = 0,
     fast = 0,
     prevCam: Camera | undefined,
-    maskKey = '',
+    maskKey = '', maskWidth = 0, maskHeight = 0,
     maskPath: Path2D | undefined,
     blank = true
   function clipFor(mask: string, board: Board) {
-    if (mask !== maskKey) {
+    if (mask !== maskKey || board.width !== maskWidth || board.height !== maskHeight) {
       maskKey = mask
+      maskWidth = board.width
+      maskHeight = board.height
       maskPath = new Path2D()
       const { step: size, cols } = maskSize(board)
       for (let i = 0; i < mask.length; ) {
@@ -267,19 +269,25 @@ export function weatherEngine(el: HTMLCanvasElement, source: () => WeatherSource
     live.n = target
   }
   // Moves particles with the camera, nearer ones (higher depth) a little more.
-  function follow(cam: Camera) {
+  function follow(cam: Camera, next: Projection) {
     const from = prevCam
+    if (from && from.x === cam.x && from.y === cam.y && from.z === cam.z &&
+        from.yaw === cam.yaw && from.pitch === cam.pitch) return
     prevCam = { ...cam }
-    if (!from || (from.x === cam.x && from.y === cam.y && from.z === cam.z)) return
-    const ratio = cam.z / from.z
+    if (!from) return
+    // Compose the camera delta once per frame, not two point allocations per particle.
+    const old = projection(from)
+    const translate = (x: number, y: number) => next.project(old.unproject({ x, y }))
+    const origin = translate(0, 0), u = translate(1, 0), v = translate(0, 1)
+    const a = u.x - origin.x - 1, b = u.y - origin.y, c = v.x - origin.x, d = v.y - origin.y - 1
     for (const live of lives.values())
       for (let i = 0; i < live.n; i++) {
         const o = i * STRIDE,
           x = live.p[o],
           y = live.p[o + 1],
           k = 0.5 + 0.5 * live.p[o + 2]
-        live.p[o] += ((x - from.x) * ratio + cam.x - x) * k
-        live.p[o + 1] += ((y - from.y) * ratio + cam.y - y) * k
+        live.p[o] += (origin.x + x * a + y * c) * k
+        live.p[o + 1] += (origin.y + x * b + y * d) * k
       }
   }
   function wrap(p: Float32Array, o: number, w: number, h: number) {
@@ -310,6 +318,7 @@ export function weatherEngine(el: HTMLCanvasElement, source: () => WeatherSource
     sync(src.weather)
     ease(dt, src.weather?.transition ?? 0)
     if (!lives.size && !bolts.length && !strikes.length && flash < 0.01) {
+      splashes.length = 0
       clear()
       last = 0
       prevCam = undefined
@@ -360,9 +369,10 @@ export function weatherEngine(el: HTMLCanvasElement, source: () => WeatherSource
     const sim = dt * pace
     const sf = clamp(Math.sqrt(cam.z), 0.6, 1.6)
     const area = clamp((w * h) / 1e6, 0.15, 2.5)
-    const a = (weather.wind.angle * Math.PI) / 180
-    const wind = { x: Math.sin(a) * weather.wind.speed, y: -Math.cos(a) * weather.wind.speed }
-    follow(cam)
+    const view = projection(cam)
+    const a = ((weather.wind.angle + cam.yaw) * Math.PI) / 180
+    const wind = { x: Math.sin(a) * weather.wind.speed, y: -Math.cos(a) * weather.wind.speed * view.squash }
+    follow(cam, view)
     for (const seed of strikes.splice(0)) {
       const l = lives.get('lightning')?.cur
       strike(seed, l ? Math.max(0.5, l.intensity) : 0.8, l?.color || '#e4ecff', board, prefs.quality > 0 && (!l || l.variant))
@@ -375,21 +385,20 @@ export function weatherEngine(el: HTMLCanvasElement, source: () => WeatherSource
         nextAuto = time + ((14 - 11.5 * storm.detail) * (0.6 + Math.random() * 0.8)) / (0.4 + storm.intensity * 0.6)
       }
     } else nextAuto = 0
-    const bx = cam.x,
-      by = cam.y,
-      bw = board.width * cam.z,
-      bh = board.height * cam.z
-    if (bx > w || by > h || bx + bw < 0 || by + bh < 0) return
+    const { x: bx, y: by, w: bw, h: bh } = view.bounds(board)
+    if (bx > w || by > h || bx + bw < 0 || by + bh < 0) {
+      flash = 0
+      while (bolts.length && time - bolts[0].born > .9) bolts.shift()
+      return
+    }
     c.save()
     c.setTransform(dpr, 0, 0, dpr, 0, 0)
+    c.transform(...view.matrix)
     c.beginPath()
-    c.rect(bx, by, bw, bh)
+    c.rect(0, 0, board.width, board.height)
     c.clip()
-    if (src.mask) {
-      c.setTransform(dpr * cam.z, 0, 0, dpr * cam.z, dpr * cam.x, dpr * cam.y)
-      c.clip(clipFor(src.mask, board))
-      c.setTransform(dpr, 0, 0, dpr, 0, 0)
-    }
+    if (src.mask) c.clip(clipFor(src.mask, board))
+    c.setTransform(dpr, 0, 0, dpr, 0, 0)
     const order: WeatherKind[] = ['clouds', 'rain', 'snow', 'dust', 'leaves', 'embers', 'fog']
     for (const kind of order) {
       const live = lives.get(kind)
@@ -398,17 +407,17 @@ export function weatherEngine(el: HTMLCanvasElement, source: () => WeatherSource
       const alpha = l.opacity * src.dim * Math.min(1, l.intensity * 2.5)
       if (alpha <= 0.003) continue
       if (kind === 'fog' || kind === 'clouds') {
-        layerTexture(kind, l, weather, cam, alpha, prefs.quality, bx, by, bw, bh)
+        layerTexture(kind, l, weather, view, alpha, prefs.quality, bx, by, bw, bh)
         continue
       }
       const target = Math.round((BASE[kind] || 0) * l.intensity * l.density * QUALITY[prefs.quality] * budget * area)
       populate(live, target, w, h)
-      particles(kind, live, l, wind, alpha, t, sim, sf, w, h, dpr, prefs.quality)
+      particles(kind, live, l, wind, alpha, t, sim, sf, w, h, dpr, prefs.quality, view)
     }
-    lightning(src, cam, dpr, reduce, bx, by, bw, bh)
+    lightning(src, view, reduce, bx, by, bw, bh)
     c.restore()
   }
-  function layerTexture(kind: 'fog' | 'clouds', l: WeatherLayer, weather: Weather, cam: Camera, alpha: number,
+  function layerTexture(kind: 'fog' | 'clouds', l: WeatherLayer, weather: Weather, view: Projection, alpha: number,
     quality: WeatherQuality, bx: number, by: number, bw: number, bh: number) {
     const fog = kind === 'fog'
     const tex = texture(kind, weather.seed || 1, l.color, fog ? 0 : Math.round((0.15 + l.detail * 0.7) * 20) / 20)
@@ -423,7 +432,9 @@ export function weatherEngine(el: HTMLCanvasElement, source: () => WeatherSource
       const dir = i ? -0.6 : 1
       const ox = Math.sin(a) * drift * dir + i * 311,
         oy = -Math.cos(a) * drift * dir + i * 173
-      pattern.setTransform(new DOMMatrix().translate(cam.x, cam.y).scale(cam.z).translate(ox, oy).scale(scale))
+      const matrix = new DOMMatrix(view.matrix)
+      if (i) matrix.f -= 36 * view.lift
+      pattern.setTransform(matrix.translate(ox, oy).scale(scale))
       c.globalAlpha = alpha * (fog ? 0.55 + 0.35 * l.intensity : 0.35 + 0.45 * l.intensity) * (i ? 0.6 : 1)
       c.fillStyle = pattern
       c.fillRect(bx, by, bw, bh)
@@ -431,7 +442,7 @@ export function weatherEngine(el: HTMLCanvasElement, source: () => WeatherSource
     c.globalAlpha = 1
   }
   function particles(kind: WeatherKind, live: Live, l: WeatherLayer, wind: Point, alpha: number, t: number,
-    sim: number, sf: number, w: number, h: number, dpr: number, quality: WeatherQuality) {
+    sim: number, sf: number, w: number, h: number, dpr: number, quality: WeatherQuality, view: Projection) {
     const p = live.p,
       n = live.n
     if (kind === 'rain') {
@@ -463,7 +474,8 @@ export function weatherEngine(el: HTMLCanvasElement, source: () => WeatherSource
       }
       if (l.variant && quality > 0) {
         for (let k = n * 0.5 * sim; k > 0 && splashes.length < 160; k--)
-          if (k >= 1 || Math.random() < k) splashes.push({ x: Math.random() * w, y: Math.random() * h, age: 0 })
+          if (k >= 1 || Math.random() < k)
+            splashes.push({ point: view.unproject({ x: Math.random() * w, y: Math.random() * h }), age: 0 })
         c.lineWidth = 0.8 * sf
         c.globalAlpha = alpha * 0.45
         c.beginPath()
@@ -475,8 +487,9 @@ export function weatherEngine(el: HTMLCanvasElement, source: () => WeatherSource
             continue
           }
           const r = (2 + 7 * (s.age / 0.3)) * sf * l.size
-          c.moveTo(s.x + r, s.y)
-          c.ellipse(s.x, s.y, r, r * 0.45, 0, 0, Math.PI * 2)
+          const { x, y } = view.project(s.point)
+          c.moveTo(x + r, y)
+          c.ellipse(x, y, r, r * view.squash, 0, 0, Math.PI * 2)
         }
         c.stroke()
       }
@@ -565,7 +578,7 @@ export function weatherEngine(el: HTMLCanvasElement, source: () => WeatherSource
     }
     c.globalAlpha = 1
   }
-  function lightning(src: WeatherSource, cam: Camera, dpr: number, reduce: boolean,
+  function lightning(src: WeatherSource, view: Projection, reduce: boolean,
     bx: number, by: number, bw: number, bh: number) {
     flash = 0
     for (let i = bolts.length - 1; i >= 0; i--) {
@@ -579,20 +592,28 @@ export function weatherEngine(el: HTMLCanvasElement, source: () => WeatherSource
       flash = Math.max(flash, envelope * b.strength)
       if (age > (reduce ? 0.2 : 0.35)) continue
       const fade = 1 - age / (reduce ? 0.2 : 0.35)
-      c.setTransform(dpr * cam.z, 0, 0, dpr * cam.z, dpr * cam.x, dpr * cam.y)
+      // Keep the seeded impact on the board and lift the source towards the sky.
+      // Branches use the same mapping as the main bolt to stay connected.
+      const end = b.main[b.main.length - 1]
+      const strike = view.project(end)
+      const path = new Path2D()
+      for (const line of [b.main, ...b.branches]) {
+        for (const q of line) {
+          const p = view.project(q)
+          const height = (end.y - q.y) * src.cam.z * view.lift
+          const k = 1 - view.lift * .76
+          const x = p.x, y = strike.y + (p.y - strike.y) * k - height
+          if (q === line[0]) path.moveTo(x, y)
+          else path.lineTo(x, y)
+        }
+      }
       c.lineJoin = 'round'
       for (const [width, color, glow] of [[9, b.color, 0.25], [2.4, '#ffffff', 0.95]] as const) {
         c.strokeStyle = color
         c.globalAlpha = glow * fade * src.dim * (reduce ? 0.5 : 1)
-        c.lineWidth = width / cam.z
-        c.beginPath()
-        for (const line of [b.main, ...b.branches]) {
-          c.moveTo(line[0].x, line[0].y)
-          for (const q of line) c.lineTo(q.x, q.y)
-        }
-        c.stroke()
+        c.lineWidth = width
+        c.stroke(path)
       }
-      c.setTransform(dpr, 0, 0, dpr, 0, 0)
     }
     if (flash > 0.01) {
       c.globalAlpha = flash * 0.35 * src.dim * (reduce ? 0.25 : 1)

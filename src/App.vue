@@ -18,9 +18,15 @@ import StripRange from './StripRange.vue'
 import StrokeOptions from './StrokeOptions.vue'
 import MapText from './MapText.vue'
 import { fontSize } from './markGeometry'
+import { solidNames, spatialDistance } from './spatial'
 import QuickEdit from './QuickEdit.vue'
 import TokenHud from './TokenHud.vue'
 import TurnMarker from './TurnMarker.vue'
+import ViewControl from './ViewControl.vue'
+import BoardBackdrop from './BoardBackdrop.vue'
+import HeightControl from './HeightControl.vue'
+import type { Backdrop } from './model'
+import StandeeField from './StandeeField.vue'
 import WeatherStrip from './WeatherStrip.vue'
 import Notebook from './Notebook.vue'
 import { defaultChaseSpeed, defaultMoveSpeed, maxChaseSpeed, distance, weatherPresetGroups, weatherPresets, weatherSeed, type Mark } from './model'
@@ -30,11 +36,23 @@ const api = connection()
 const { state, message, syncError, connected, members, update, tell } = api
 const canvas = ref<HTMLCanvasElement>()
 const weatherCanvas = ref<HTMLCanvasElement>()
+const backdropPreview = ref<Backdrop>()
 const {
   gm,
   cam,
+  view,
+  displayed,
+  activePose,
+  heightTools,
+  adjustHeight,
+  setView,
+  flatTool,
+  overlaps,
+  cyclePiece,
   chaseSpeed,
   over,
+  ruler,
+  undoMeasure,
   tool,
   mode,
   panel,
@@ -72,6 +90,7 @@ const {
   deleteMark,
   zoom,
   fit,
+  closeUp,
   focus,
   locate,
   signal,
@@ -80,6 +99,7 @@ const {
   cancelPointer,
 } = interaction(api, canvas)
 const scene = computed(() => state.value!.scene)
+watch([() => state.value?.board.id, gm, () => state.value?.canEdit], () => { backdropPreview.value = undefined })
 const touchControls = computed(() => compact.value || navigator.maxTouchPoints > 0)
 function common<T>(get: (m: Mark) => T) {
   const values = layerSelection.value.map(get)
@@ -103,7 +123,8 @@ function setRadius(e: Event) {
 }
 const sourceAsset = computed(() => state.value?.catalog.assets.find(a => a.id === draft.value?.asset))
 const templateMode = ref<'' | 'update' | 'copy'>('')
-watch(panel, () => { templateMode.value = '' })
+const uploadingArt = ref(false)
+watch(panel, () => { templateMode.value = ''; uploadingArt.value = false })
 // Width the open notebook takes from the right edge; right-anchored panels move aside.
 const notesOffset = ref(0)
 const viewport = reactive({ width: innerWidth, height: innerHeight })
@@ -131,6 +152,23 @@ const captionField = computed(() => selectedMark.value
   ? !!selectedMark.value.template : tool.value === 'cone' && mode.value !== 'moveMark')
 const labelMode = computed(() => ['text', 'note'].includes(shape.value))
 const filled = computed(() => selectedMark.value?.fill ?? (tool.value === 'cone' ? ink.templateFill : ink.fill))
+const measured = computed(() => spatialDistance(over.measure, grid.value))
+const endpoints = ['start', 'end'] as const
+const endpoint = (key: typeof endpoints[number]) => over.measure.at(key === 'start' ? 0 : -1)
+function editHeight(e: Event, key: 'elevation' | 'thickness' | 'start' | 'end', old: number) {
+  const input = e.target as HTMLInputElement
+  const value = +input.valueAsNumber.toFixed(2)
+  if (!input.value || !input.validity.valid || !Number.isFinite(value)) {
+    input.value = String(old)
+    return
+  }
+  input.value = String(value)
+  if (key === 'start' || key === 'end') {
+    const p = endpoint(key)
+    if (p) p.elevation = value
+    else ruler[key] = value
+  } else if (value !== old) changeStyle({ [key]: value })
+}
 const confirm = ref('')
 const wallTransfer = ref(false)
 const repairScope = ref<string[]>([])
@@ -343,6 +381,8 @@ onBeforeUnmount(api.stop)
 <template>
   <main :style="{ '--notes': notesOffset + 'px' }"
     :class="{ compact, narrow: available <= 880, tiny: available <= 500, 'top-open': bars.top }" @contextmenu.prevent>
+    <BoardBackdrop v-if="state && (view.backdrop || backdropPreview)" :cam="cam" :board="state.board"
+      :backdrop="backdropPreview || scene.backdrop" />
     <canvas
       v-show="state"
       ref="canvas"
@@ -364,7 +404,17 @@ onBeforeUnmount(api.stop)
       <button v-if="syncError || message" @click="api.start">{{ syncError ? '重新加载' : '重连' }}</button>
     </div>
     <template v-else>
-      <TurnMarker :state="state" :cam="cam" :over="over" :grid="grid" />
+      <TurnMarker v-if="activePose" :pose="activePose" :cam="cam" :over="over" />
+      <ViewControl :key="`${state.board.id}:${state.uid}:${gm}`" :view="view" :flat="flatTool" :change="setView" :raised="bars.bottom"
+        :quick="touchControls && !menu && !panel && !deployment && !over.editing && available >= 300"
+        :picked="!!selected.length" @fit="fit" @focus="closeUp"
+        :api="api" :gm="gm && state.canEdit" :saved="scene.backdrop" @preview="backdropPreview = $event" />
+      <HeightControl v-if="heightTools && !(compact && menu)" :selected="selected" :grid="grid"
+        :touch="touchControls" @adjust="adjustHeight" />
+      <button v-if="cam.pitch < 90 && selected.length === 1 && overlaps.length > 1 && overlaps.includes(selected[0].id)"
+        class="float stack-cycle" title="切换重叠棋子" aria-label="切换重叠棋子" @click="cyclePiece">
+        <Icon name="layers" :size="16" />{{ overlaps.indexOf(selected[0].id) + 1 }}/{{ overlaps.length }}
+      </button>
       <div class="float board row">
         <button class="fold" :aria-expanded="bars.top" :title="bars.top ? '收起顶部栏' : '展开顶部栏'"
           :aria-label="bars.top ? '收起顶部栏' : '展开顶部栏'" @click="bars.top = !bars.top">
@@ -485,6 +535,30 @@ onBeforeUnmount(api.stop)
         :selected="!!selectedMark" :combat="!!scene.battle.ids.length" :compact="compact" @choose="options"
         @close="choose('select')" @remove="deleteMark" @finish="finish">
         <template #selection>
+          <div v-if="tool === 'measure' && over.spatial" class="layer-selection spatial-options">
+            <label v-for="key in endpoints" :key="key">{{ key === 'start' ? '起高' : '终高' }}
+              <input type="number" min="-100" max="100" step="any" :aria-label="key === 'start' ? '起点高度（格）' : '终点高度（格）'"
+                :value="endpoint(key)?.elevation ?? ruler[key]" @keydown.enter="($event.target as HTMLInputElement).blur()"
+                @change="editHeight($event, key, endpoint(key)?.elevation ?? ruler[key])" />
+            </label>格
+            <output v-if="over.measure.length">水平 {{ measured.horizontal }} · 高差 {{ measured.delta > 0 ? '+' : '' }}{{ measured.delta }} · 斜距 {{ measured.total }} {{ grid.unit }}</output>
+          </div>
+          <div v-if="captionField && cam.pitch < 90" class="layer-selection spatial-options">
+            <div class="space-switch">
+              <button :aria-pressed="style.volume === false" @click="changeStyle({ volume: false })">平面</button>
+              <button :aria-pressed="style.volume !== false" @click="changeStyle({ volume: true })">{{ solidNames[shape] }}</button>
+            </div>
+            <template v-if="style.volume !== false">
+              <label>{{ ['circle', 'cone'].includes(shape) ? '中心高' : '底高' }}
+                <input type="number" min="-100" max="100" step="any" aria-label="模板离地高度（格）" :value="style.elevation ?? 0"
+                  @keydown.enter="($event.target as HTMLInputElement).blur()" @change="editHeight($event, 'elevation', style.elevation ?? 0)" />
+              </label>
+              <label v-if="['beam','ring','rect'].includes(shape)">柱高
+                <input type="number" min=".01" max="100" step="any" aria-label="柱高（格）" :value="style.thickness ?? 1"
+                  @keydown.enter="($event.target as HTMLInputElement).blur()" @change="editHeight($event, 'thickness', style.thickness ?? 1)" />
+              </label>格
+            </template>
+          </div>
           <div v-if="layerSelection.length" class="layer-selection">
             <span>已选 {{ layerSelection.length }}</span>
             <select v-if="tool === 'wall'" aria-label="墙体类型" :value="layerKind ?? ''"
@@ -534,7 +608,18 @@ onBeforeUnmount(api.stop)
             :value="selectedMark ? selectedMark.text : ink.caption"
             @input="editCaption(($event.target as HTMLInputElement).value)"
             @keydown.enter="($event.target as HTMLInputElement).blur()" @change="finishCaption()" />
-          <button v-if="tool === 'measure'" title="清除路径" aria-label="清除路径" @click="over.measure = []"><Icon name="eraser" /></button>
+          <template v-if="tool === 'measure'">
+            <div class="space-switch">
+              <button :aria-pressed="!over.spatial" title="按地图测距规则" @click="over.spatial = false">平面</button>
+              <button :aria-pressed="over.spatial" title="按实际水平距离与高差计算斜距" @click="over.spatial = true">空间</button>
+            </div>
+            <button v-if="over.spatial" title="吸附棋子高度（Ctrl / Cmd 临时取消）" aria-label="吸附棋子高度"
+              :aria-pressed="ruler.snap" :class="{ active: ruler.snap }" @click="ruler.snap = !ruler.snap"><Icon name="magnet" /></button>
+            <button title="连续测距（Shift 追加）" aria-label="连续测距" :aria-pressed="ruler.append"
+              :class="{ active: ruler.append }" @click="ruler.append = !ruler.append"><Icon name="link" /></button>
+            <button title="撤回一段" aria-label="撤回一段" :disabled="!over.measure.length" @click="undoMeasure"><Icon name="undo-2" /></button>
+            <button title="清除路径" aria-label="清除路径" @click="over.measure = []"><Icon name="eraser" /></button>
+          </template>
           <template v-if="selectedMark && !over.editing">
             <button v-if="labelMode" title="编辑文本" aria-label="编辑文本"
               @click="over.editing = { ...selectedMark }"><Icon name="square-pen" /></button>
@@ -634,7 +719,7 @@ onBeforeUnmount(api.stop)
           <div class="settings-group stroke-options">
             <template v-if="!labelMode">
               <StrokeOptions :dash="style.dash" @change="changeStyle({ dash: $event })" />
-              <button v-if="!['line', 'arrow', 'beam'].includes(shape)" title="填充" aria-label="填充"
+              <button v-if="!['line', 'arrow', 'beam'].includes(shape) || (shape === 'beam' && cam.pitch < 90 && style.volume !== false)" title="填充" aria-label="填充"
                 :class="{ active: filled }" :aria-pressed="filled" @click="changeStyle({ fill: !filled })">
                 <Icon name="paint-bucket" :size="16" />
               </button>
@@ -721,7 +806,7 @@ onBeforeUnmount(api.stop)
       </ToolStrip>
       <WallTransfer v-if="wallTransfer && gm" :api="api" :state="state" @close="wallTransfer = false" />
       <TokenHud v-if="menu && !menu.form && selected.length && !state.preview" :key="menu.tokens.map((t) => t.id).join()"
-        :menu="menu" :gm="gm" :api="api" :cam="cam" :over="over" :grid="grid"
+        :menu="menu" :gm="gm" :api="api" :cam="cam" :over="over" :grid="grid" :displayed="displayed"
         @form="openForm" @inspect="inspect()" @batch="batch($event)" @close="menu = undefined" />
       <QuickEdit v-if="menu?.form && selected.length && !state.preview" :menu="menu" :gm="gm" :api="api"
         @join="join" @inspect="inspect()" @batch="batch($event, menu.tokens)" @close="menu = undefined" />
@@ -738,11 +823,14 @@ onBeforeUnmount(api.stop)
           ><button title="关闭" @click="panel = ''"><Icon name="x" /></button>
         </div>
         <label>名称<input v-model="draft.name" maxlength="64" /></label>
+        <StandeeField :key="draft.id" :api="api" :value="draft.standee" :portrait="sourceAsset?.portrait"
+          @change="draft.standee = $event" @busy="uploadingArt = $event" />
         <label>文字标签<input v-model="draft.label" maxlength="64" /></label>
         <label>状态标记<input v-model="draft.mark" maxlength="16" /></label>
         <label
           >尺寸（格）<input type="number" step="any" min=".25" max="20" v-model.number="draft.size"
         /></label>
+        <label>高度（格）<input type="number" step=".5" min="-100" max="100" v-model.number="draft.elevation" /></label>
         <label
           >角度 {{ draft.rotation }}°<input type="range" min="-180" max="180" v-model.number="draft.rotation"
         /></label>
@@ -803,8 +891,8 @@ onBeforeUnmount(api.stop)
           </button>
           <button title="移除资源" @click="draft.bars.splice(i, 1)"><Icon name="minus" /></button>
         </div>
-        <button class="primary" @click="apply">保存棋子</button>
-        <div v-if="sourceAsset && state.canEdit && !state.preview" class="row">
+        <button class="primary" :disabled="uploadingArt" @click="apply">保存棋子</button>
+        <div v-if="sourceAsset && state.canEdit && !state.preview && !uploadingArt" class="row">
           <button v-if="state.libraryManager || sourceAsset.owner === state.uid" @click="templateMode = 'update'">
             <Icon name="save" :size="15" />更新原模板
           </button>

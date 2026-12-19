@@ -5,9 +5,12 @@ import {
   gridDistance,
 } from './legacy/helpers/grid'
 import { geometry } from './gridGeometry'
-import { beamWidth, conePoints, corners, dimensions, markFrame, textLayout } from './markGeometry'
+import { conePoints, corners, dimensions, markFrame, textLayout } from './markGeometry'
+import { beamWidth, isVolume, solidNames, spatialDistance, volumeOffset, volumePaths, volumeTest, type Waypoint3D } from './spatial'
 import { doorMidpoint } from './collision'
 import { image, url } from './assets'
+import { projection, raisedPoint, visibleAt, type Camera, type Pose, type Projection } from './projection'
+import { drawBase, drawPlinth, drawTether, drawWalls } from './diorama'
 import icons from './icons.json'
 import {
   clamp,
@@ -32,7 +35,7 @@ import {
 export type Layer = 'play' | 'wall' | 'light' | 'fog'
 export const layerOf = (tool: string): Layer =>
   tool === 'wall' || tool === 'light' || tool === 'fog' ? tool : 'play'
-export type Camera = Point & { z: number }
+export type { Camera } from './projection'
 type Ctx = CanvasRenderingContext2D
 export type Overlay = {
   layer?: Layer
@@ -47,8 +50,10 @@ export type Overlay = {
   pending: Mark[]
   editing?: Mark
   style?: Mark
-  measure: Point[]
+  measure: Waypoint3D[]
+  spatial: boolean
   box?: Point[]
+  screenBox?: boolean
   grid?: Grid
   // The GM's unsaved weather, previewed only on their own screen.
   weather?: Weather
@@ -123,20 +128,20 @@ function path(c: Ctx, points: Point[], close = false) {
   for (const p of points.slice(1)) c.lineTo(p.x, p.y)
   if (close) c.closePath()
 }
-function tag(c: Ctx, p: Point, text: string, z: number, color = '#fff') {
+function tag(c: Ctx, p: Point, text: string, z: number, color = '#fff', maxWidth = Infinity) {
   c.save()
   c.translate(p.x, p.y)
   c.scale(1 / z, 1 / z)
   c.font = '500 12px system-ui'
   c.textAlign = 'center'
   c.textBaseline = 'middle'
-  const w = c.measureText(text).width + 14
+  const w = Math.min(maxWidth, c.measureText(text).width + 14)
   c.fillStyle = '#111716e8'
   c.beginPath()
   c.roundRect(-w / 2, -11, w, 22, 5)
   c.fill()
   c.fillStyle = color
-  c.fillText(text, 0, 0)
+  c.fillText(text, 0, 0, Math.max(1, w - 14))
   c.restore()
 }
 // Template captions sit on the map without a plate; an outline keeps them legible over any terrain.
@@ -159,14 +164,54 @@ function caption(c: Ctx, p: Point, text: string, z: number, color: string) {
   c.restore()
 }
 const hitCanvas = document.createElement('canvas').getContext('2d')!
-export function hitDrawing(m: Mark, p: Point, z: number) {
-  return drawMark(hitCanvas, m, z, p)
+export function hitDrawing(m: Mark, p: Point, z: number, view: Projection, grid: Grid) {
+  if (!view.rise) return drawMark(hitCanvas, m, z, p)
+  const client = view.project(p)
+  if (isVolume(m, view)) return drawVolume(hitCanvas, m, z, view, grid, client)
+  hitCanvas.save()
+  hitCanvas.transform(...view.matrix)
+  const hit = drawMark(hitCanvas, m, z, client, 1)
+  hitCanvas.restore()
+  return hit
+}
+function drawVolume(c: Ctx, m: Mark, z: number, view: Projection, grid: Grid, hit?: Point) {
+  const { outer, wire, guides, dx, dy } = volumePaths(m, view, z, grid)
+  c.save()
+  const width = m.kind === 'beam' ? 1.8 : clamp(m.width * z, 1.25, 8)
+  if (hit) {
+    c.lineWidth = width + 12
+    const x = hit.x - dx, y = hit.y - dy
+    const inside = c.isPointInPath(outer, x, y, 'evenodd') || c.isPointInStroke(outer, x, y) ||
+      (!!m.elevation && c.isPointInStroke(guides, x, y))
+    c.restore()
+    return inside
+  }
+  c.translate(dx, dy)
+  c.lineJoin = c.lineCap = 'round'
+  c.strokeStyle = c.fillStyle = m.color
+  if (m.blend) c.globalCompositeOperation = 'multiply'
+  const opacity = m.opacity ?? 1
+  if (m.fill) {
+    c.globalAlpha = opacity * .23
+    c.fill(outer, 'evenodd')
+  }
+  c.globalAlpha = opacity * .62
+  c.lineWidth = Math.max(1, width * .5)
+  c.setLineDash([4, 5])
+  c.stroke(guides)
+  c.setLineDash(m.dash === 'dotted' ? [1, 7] : m.dash === 'dashed' ? [12, 8] : [])
+  c.globalAlpha = opacity * .83
+  c.stroke(wire)
+  c.globalAlpha = opacity
+  c.lineWidth = width
+  c.stroke(outer)
+  c.restore()
 }
 export function noteInk(color: string) {
   const rgb = parseInt(color.slice(1), 16)
   return (rgb >> 16) * 0.299 + ((rgb >> 8) & 255) * 0.587 + (rgb & 255) * 0.114 > 145 ? '#242823' : '#ffffff'
 }
-function drawMark(c: Ctx, m: Mark, z: number, hit?: Point) {
+function drawMark(c: Ctx, m: Mark, z: number, hit?: Point, screenScale?: number) {
   const [a, b = a] = m.points,
     kind = m.kind
   const r = distance(a, b)
@@ -249,9 +294,17 @@ function drawMark(c: Ctx, m: Mark, z: number, hit?: Point) {
     c.fillStyle = hide ? '#0a1019' : '#85e6d1'
     c.strokeStyle = hide ? '#7986ac' : '#85e6d1'
   }
+  // The current path is already projected. Stroke ink in screen space so the pen
+  // stays round across yaw/pitch changes. A beam's width is part of its footprint.
+  const ink = screenScale && kind !== 'beam' && !isText(m)
+  if (ink) {
+    c.setTransform(screenScale, 0, 0, screenScale, 0, 0)
+    c.lineWidth = Math.max(1, m.width * z)
+    if (m.dash !== 'solid') c.setLineDash(m.dash === 'dashed' ? [14 * z, 10 * z] : [1 * z, 8 * z])
+  }
   if (hit) {
     c.setLineDash([])
-    c.lineWidth += 12 / z
+    c.lineWidth += ink ? 12 : 12 / z
     const inside = (m.fill || ['rect', 'triangle', 'polygon', 'circle', 'text', 'note', 'cone', 'ring'].includes(kind)) &&
       c.isPointInPath(hit.x, hit.y, 'evenodd')
     const result = inside || c.isPointInStroke(hit.x, hit.y)
@@ -271,55 +324,86 @@ export function effectiveMarks(marks: Mark[], over: Overlay) {
   for (const m of [...over.pending, over.style, over.draft]) if (m) items.set(m.id, m)
   return [...items.values()]
 }
-function drawFrame(c: Ctx, m: Mark, z: number, selected: boolean, grid: Grid, cam: Camera, width: number, height: number) {
-  const { center, angle, w, h, handles } = markFrame(m, z)
+function drawFrame(c: Ctx, m: Mark, z: number, selected: boolean, grid: Grid, view: Projection,
+  width: number, height: number, pieces: Pose[]) {
+  const { center, handles } = markFrame(m, z)
+  const dy = volumeOffset(m, view, grid.size * z)
+  const points = handles.map(p => view.project(p))
+  c.save()
+  c.translate(0, dy)
   if (selected) {
-    c.save()
-    c.translate(center.x, center.y)
-    c.rotate(angle * Math.PI / 180)
     c.beginPath()
-    c.rect(-w, -h, w * 2, h * 2)
-    c.moveTo(0, -h)
-    c.lineTo(0, -h - 25 / z)
-    c.lineWidth = 3 / z
+    path(c, [points[0], points[1], points[3], points[2]], true)
+    c.moveTo((points[0].x + points[2].x) / 2, (points[0].y + points[2].y) / 2)
+    c.lineTo(points[4].x, points[4].y)
+    c.lineWidth = 3
     c.strokeStyle = '#0d211dc0'
     c.stroke()
-    c.lineWidth = 1.3 / z
+    c.lineWidth = 1.3
     c.strokeStyle = '#92ffe1'
     c.stroke()
-    c.restore()
-    c.save()
     c.fillStyle = '#aeffe7'
     c.strokeStyle = '#12332b'
-    c.lineWidth = 1.5 / z
-    handles.forEach((p, i) => {
+    c.lineWidth = 1.5
+    points.forEach((p, i) => {
       c.beginPath()
-      c.arc(p.x, p.y, (i === 4 ? 6 : 4.5) / z, 0, Math.PI * 2)
+      c.arc(p.x, p.y, i === 4 ? 6 : 4.5, 0, Math.PI * 2)
       c.fill()
       c.stroke()
     })
+  }
+  c.restore()
+  let label = dimensions(m, grid)
+  if (isVolume(m, view)) {
+    const within = volumeTest(m, grid)
+    let count = 0
+    c.save()
+    c.beginPath()
+    for (const { t, foot, radius } of pieces) if (within(t)) {
+      count++
+      const r = radius + 7
+      c.moveTo(foot.x + r, foot.y)
+      c.ellipse(foot.x, foot.y, r, radius * view.squash + 6, 0, 0, 2 * Math.PI)
+    }
+    c.lineWidth = 4
+    c.strokeStyle = '#092c26'
+    c.stroke()
+    c.setLineDash([6, 3])
+    c.lineWidth = 2
+    c.strokeStyle = '#a3ffe1'
+    c.stroke()
+    c.restore()
+    label = `${solidNames[m.kind]} · ${count} 枚 · ${label}`
+    if (['rect', 'beam', 'ring'].includes(m.kind)) label += ` · 高 ${+((m.thickness ?? 1) * grid.distance).toFixed(2)} ${grid.unit}`
+  }
+  if (label) {
+    const ys = points.map(p => p.y + dy)
+    if (isVolume(m, view) && m.kind === 'circle') {
+      const r = distance(m.points[0], m.points[1]) * z
+      const y = view.project(center).y + dy
+      ys.push(y - r, y + r)
+    }
+    const bottom = Math.max(...ys), top = Math.min(...ys)
+    const y = bottom + 36 < height ? bottom + 23 : top - 23
+    c.save()
+    c.font = '500 12px system-ui'
+    const margin = Math.min(width / 2, c.measureText(label).width / 2 + 12)
+    tag(c, {
+      x: clamp(view.project(center).x, margin, width - margin),
+      y: clamp(y, 16, height - 16),
+    }, label, 1, '#a3ffe1', width - 8)
     c.restore()
   }
-  const label = dimensions(m, grid)
-  if (label) {
-    const bottom = Math.max(...handles.map(p => p.y))
-    const top = Math.min(...handles.map(p => p.y))
-    const y = bottom * z + cam.y + 36 < height ? bottom + 23 / z : top - 23 / z
-    const margin = Math.min(width / 2, label.length * 4 + 16)
-    tag(c, {
-      x: (clamp(center.x * z + cam.x, margin, width - margin) - cam.x) / z,
-      y: (clamp(y * z + cam.y, 16, height - 16) - cam.y) / z,
-    }, label, z, '#a3ffe1')
-  }
 }
-export function pieceLayout(t: Piece, grid: Grid, z: number, active = false) {
+export function pieceLayout(t: Piece, grid: Grid, z: number, active = false, pose?: Pose) {
   const radius = t.size * grid.size * 0.46 * z
-  const corner = Math.max(14, radius + 5)
+  const corner = Math.max(14, (pose?.height ?? radius) + 5)
   const barWidth = radius * 2
   const orbit = Math.max(radius, (t.effects?.length || 0) * 3.3)
   const ringEdge = t.ring === 'double' ? 4 : t.ring && t.ring !== 'none' ? 2 : 0
   const edge = active ? (t.ring === 'double' ? 8 : 6) : ringEdge
-  const barTop = Math.max(radius + edge + 3, (t.effects?.length ?? 0) >= 2 ? orbit + 13 : 0)
+  const barTop = Math.max(radius + edge + 3, (t.effects?.length ?? 0) >= 2 ? orbit + 13 : 0,
+    pose?.lift ? pose.lift + radius * 0.7 + 5 : 0)
   const compact = barWidth < 54
   const barHeight = compact ? barWidth * 0.12 : 18
   const row = barHeight + (compact ? barWidth * 0.05 : 3)
@@ -363,7 +447,7 @@ function badge(c: Ctx, key: Effect, x: number, y: number) {
 export function doorBadgeRadius(z: number) {
   return clamp(13 * Math.min(1, z * 1.4), 8.5, 13)
 }
-export function interactiveDoors(s: State, layer: Layer): DoorView[] {
+export function interactiveDoors(s: State, layer: Layer, live?: Overlay['live']): DoorView[] {
   if (layer !== 'play') return []
   const gm = s.gm && !s.preview
   if (gm) {
@@ -371,14 +455,20 @@ export function interactiveDoors(s: State, layer: Layer): DoorView[] {
       .filter((m) => m.kind === 'door' && m.points.length >= 2)
       .map(({ id, version, points, open }) => ({ id, version, center: doorMidpoint(points), open }))
   }
-  return s.scene.allowPlayerDoors ? s.scene.doors || [] : []
+  const doors = s.scene.allowPlayerDoors ? s.scene.doors || [] : []
+  const mask = live?.mask
+  return mask ? doors.filter(d => visibleAt(s.board, mask, live?.edges, d.center)) : doors
 }
-export function doorAt(s: State, layer: Layer, p: Point, z: number): DoorView | undefined {
-  const hitR = doorBadgeRadius(z) + 3
+function doorPoint(s: State, door: DoorView, view: Projection, cam: Camera) {
+  return view.project(door.center, cam.walls && !door.open ? s.scene.grid.size * 0.42 : 0)
+}
+export function doorAt(s: State, layer: Layer, p: Point, cam: Camera, live?: Overlay['live']): DoorView | undefined {
+  const view = projection(cam)
+  const hitR = doorBadgeRadius(cam.z) + 3
   let best: DoorView | undefined
   let bestDist = hitR
-  for (const door of interactiveDoors(s, layer)) {
-    const d = distance(door.center, p) * z
+  for (const door of interactiveDoors(s, layer, live)) {
+    const d = distance(doorPoint(s, door, view, cam), p)
     if (d <= bestDist) {
       bestDist = d
       best = door
@@ -386,13 +476,11 @@ export function doorAt(s: State, layer: Layer, p: Point, z: number): DoorView | 
   }
   return best
 }
-function drawDoorControl(c: Ctx, door: DoorView, z: number, hovered: boolean) {
-  const mid = door.center
+function drawDoorControl(c: Ctx, door: DoorView, mid: Point, z: number, hovered: boolean) {
   const r = doorBadgeRadius(z)
   const color = door.open ? (hovered ? '#a8ffe2' : '#68e5b6') : hovered ? '#ffd596' : '#ffb659'
   c.save()
   c.translate(mid.x, mid.y)
-  c.scale(1 / z, 1 / z)
   if (hovered) {
     c.beginPath()
     c.arc(0, 0, r + 3, 0, Math.PI * 2)
@@ -490,53 +578,43 @@ function selectionStroke(c: Ctx, z: number) {
   c.stroke()
   c.restore()
 }
-function drawPiece(
-  c: Ctx,
-  t: Piece,
-  p: Point,
-  src: string,
-  grid: Grid,
-  z: number,
-  over: Overlay,
-  active: boolean,
-  invalidate: () => void,
-) {
-  const { radius, corner, barWidth, barTop, barHeight: h, compact, row, orbit, markY, nameY, labelY } = pieceLayout(t, grid, z, active)
-  const r = radius / z,
-    selected = over.selected.includes(t.id)
-  const img = image(src, invalidate)
-  c.save()
-  c.translate(p.x, p.y)
-  if (t.hidden) c.globalAlpha = 0.47
+function pieceLight(c: Ctx, t: Piece, grid: Grid) {
   if (t.lit && (t.light || t.dim)) {
+    c.save()
+    c.translate(t.x, t.y)
+    if (t.hidden) c.globalAlpha = 0.47
+    const r = t.size * grid.size * 0.46
     const l = Math.max(t.dim, t.light) * grid.size,
       g = c.createRadialGradient(0, 0, r, 0, 0, l + r)
     g.addColorStop(0, t.lightColor + '60')
     g.addColorStop(1, t.lightColor + '00')
     c.fillStyle = g
     c.fillRect(-l - r, -l - r, 2 * (l + r), 2 * (l + r))
+    c.restore()
   }
+}
+function drawBadge(c: Ctx, t: Piece, r: number, img: HTMLImageElement | undefined, active: boolean, upright: boolean) {
   c.save()
   if (t.aspect) c.scale(Math.min(1,t.aspect), Math.min(1,1/t.aspect))
   c.beginPath()
   c.arc(0, 0, r, 0, Math.PI * 2)
   c.fillStyle = '#25302f'
   c.shadowColor = '#080f12'
-  c.shadowBlur = 12
-  c.shadowOffsetY = 5
+  c.shadowBlur = upright ? 0 : 12
+  c.shadowOffsetY = upright ? 0 : 5
   c.fill()
   c.shadowColor = 'transparent'
   c.save()
   c.clip()
-  c.rotate((t.rotation * Math.PI) / 180)
+  if (!upright) c.rotate((t.rotation * Math.PI) / 180)
   if (img) c.drawImage(img, -r, -r, 2 * r, 2 * r)
   c.restore()
   if (t.ring && t.ring !== 'none') {
     c.save()
     c.strokeStyle = t.color
-    c.lineWidth = (t.ring === 'double' ? 1.5 : 3) / z
+    c.lineWidth = t.ring === 'double' ? 1.5 : 3
     if (t.ring === 'dashed' || t.ring === 'dotted') {
-      const step = 2 * Math.PI * r / Math.max(6, Math.round(r * z * 2 * Math.PI / (t.ring === 'dashed' ? 14 : 7)))
+      const step = 2 * Math.PI * r / Math.max(6, Math.round(r * 2 * Math.PI / (t.ring === 'dashed' ? 14 : 7)))
       c.lineCap = 'round'
       const dash = t.ring === 'dashed' ? step / 2 : 0
       c.setLineDash([dash, step - dash])
@@ -544,37 +622,56 @@ function drawPiece(
     c.stroke()
     if (t.ring === 'double') {
       c.beginPath()
-      c.arc(0, 0, r + 3 / z, 0, 2 * Math.PI)
+      c.arc(0, 0, r + 3, 0, 2 * Math.PI)
       c.stroke()
     }
     c.restore()
   }
-  if (active) {
+  if (active && !upright) {
     c.strokeStyle = '#ffce61'
-    c.lineWidth = 2 / z
+    c.lineWidth = 2
     c.beginPath()
-    c.arc(0, 0, r + (t.ring === 'double' ? 7 : 5) / z, 0, Math.PI * 2)
+    c.arc(0, 0, r + (t.ring === 'double' ? 7 : 5), 0, Math.PI * 2)
     c.stroke()
     c.setLineDash([])
   }
   c.restore()
+}
+function drawPiece(c: Ctx, pose: Pose, src: string, grid: Grid, z: number, over: Overlay,
+  active: boolean, invalidate: () => void, view: Projection, faded = false) {
+  const { t, body, height } = pose
+  const { radius, corner, barWidth, barTop, barHeight: h, compact, row, orbit, markY, nameY, labelY } = pieceLayout(t, grid, z, active, pose)
+  const selected = over.selected.includes(t.id)
+  const standee = view.rise && t.standee
+  const art = standee ? image(standee === 'token' ? src : standee, invalidate) : undefined
+  c.save()
+  if (t.hidden) c.globalAlpha = 0.47
+  if (faded) c.globalAlpha *= 0.32
+  if (view.rise) drawBase(c, pose, view, selected, active)
+  c.translate(body.x, body.y)
+  if (art) {
+    const factor = Math.min(radius * 2 / art.naturalWidth, height * 2 / art.naturalHeight)
+    const w = factor * art.naturalWidth, h = factor * art.naturalHeight
+    c.drawImage(art, -w / 2, height - h, w, h)
+  } else drawBadge(c, t, radius, image(src, invalidate), active, !!view.rise)
   if (selected || over.hover === t.id) {
     const aspect = t.aspect || 1
-    const gap = ((active ? 9 : 3) + (t.ring === 'double' ? 3 : t.ring && t.ring !== 'none' ? 1 : 0)) / z
+    const gap = (active && !view.rise ? 9 : 3) + (t.ring === 'double' ? 3 : t.ring && t.ring !== 'none' ? 1 : 0)
     c.beginPath()
-    c.ellipse(0, 0, r * Math.min(1, aspect) + gap, r / Math.max(1, aspect) + gap, 0, 0, Math.PI * 2)
-    if (selected) selectionStroke(c, z)
+    if (art) c.roundRect(-radius - gap, -height - gap, (radius + gap) * 2, (height + gap) * 2, 6)
+    else c.ellipse(0, 0, radius * Math.min(1, aspect) + gap, radius / Math.max(1, aspect) + gap, 0, 0, Math.PI * 2)
+    if (selected) selectionStroke(c, 1)
     else {
       c.strokeStyle = '#cbfff1aa'
-      c.lineWidth = 1 / z
+      c.lineWidth = 1
       c.stroke()
     }
   }
-  c.scale(1 / z, 1 / z)
+  if (faded) { c.restore(); return }
   const statuses = t.effects || []
   statuses.forEach((key, i) => {
     const angle = -Math.PI / 2 + i * 2 * Math.PI / statuses.length
-    badge(c, key, Math.cos(angle) * orbit, Math.sin(angle) * orbit)
+    badge(c, key, Math.cos(angle) * orbit, Math.sin(angle) * Math.max(orbit, height))
   })
   const resizing = over.drag[t.id]?.size
   if (resizing !== undefined && over.hud !== t.id) tag(c, { x: 0, y: -corner - 16 }, `${+resizing.toFixed(2)} 格`, 1, '#a3ffe1')
@@ -633,15 +730,75 @@ function drawPiece(
     y += row
   }
   c.textAlign = 'center'
-  if (t.mark || t.locked || t.hidden)
+  if (t.mark || t.locked || t.hidden || t.elevation)
     tag(
       c,
       { x: 0, y: markY },
-      [t.hidden ? '隐' : '', t.locked ? '锁' : '', t.mark].filter(Boolean).join(' '),
+      markText(t),
       1,
+      t.elevation ? t.elevation > 0 ? '#96e4ff' : '#ffbc88' : '#fff',
     )
-  if (t.name) tag(c, { x: 0, y: nameY }, t.name, 1)
+  if (t.name && !view.rise) tag(c, { x: 0, y: nameY }, t.name, 1)
   if (t.label && t.label !== t.name) tag(c, { x: 0, y: labelY }, t.label, 1)
+  c.restore()
+}
+function markText(t: Piece) {
+  const altitude = t.elevation ? `${t.elevation > 0 ? '+' : ''}${t.elevation} 格` : ''
+  return [t.hidden ? '隐' : '', t.locked ? '锁' : '', t.mark, altitude].filter(Boolean).join(' ')
+}
+// Prefer the foot of the figure, then its free side or head. Crowded names return on hover.
+function drawNames(c: Ctx, pieces: Pose[], shown: Pose[], over: Overlay, grid: Grid, z: number,
+  current: string, w: number, h: number) {
+  const occupied = pieces.map(p => ({
+    x: p.body.x, y: p.body.y + (p.lift - p.height + p.radius * 0.6) / 2,
+    rx: p.radius + 2, ry: (p.lift + p.height + p.radius * 0.6) / 2,
+  }))
+  const priority = (p: Pose) => p.t.id === over.hover ? 3 : over.selected.includes(p.t.id) ? 2 : p.t.id === current ? 1 : 0
+  c.save()
+  c.font = '500 12px system-ui'
+  for (const p of shown) {
+    const { t, body } = p
+    if (over.hud === t.id) continue
+    const { barWidth, barTop, row, labelY, markY } = pieceLayout(t, grid, z, t.id === current, p)
+    const reserve = (text: string, offset: number) => occupied.push({
+      x: body.x, y: body.y + offset, rx: c.measureText(text).width / 2 + 7, ry: 11,
+    })
+    if (t.label && t.label !== t.name) reserve(t.label, labelY)
+    if (t.mark || t.locked || t.hidden || t.elevation) reserve(markText(t), markY)
+    if (t.bars.length) {
+      const ry = row * t.bars.length / 2
+      occupied.push({ x: body.x, y: body.y + barTop + ry, rx: barWidth / 2, ry })
+    }
+  }
+  for (const p of shown.sort((a, b) => priority(b) - priority(a))) {
+    const { t, radius, body } = p
+    if (!t.name || over.hud === t.id || (radius < 8 && !priority(p))) continue
+    if (body.x + radius < 0 || body.x - radius > w || p.foot.y + radius < 0 || body.y - p.height > h) continue
+    const { nameY, markY } = pieceLayout(t, grid, z, t.id === current, p)
+    const max = Math.min(w - 28, priority(p) ? 240 : 120)
+    let text = t.name
+    if (c.measureText(text).width > max) {
+      const chars = Array.from(text)
+      let lo = 0, hi = chars.length
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1
+        if (c.measureText(chars.slice(0, mid).join('') + '…').width <= max) lo = mid
+        else hi = mid
+      }
+      text = chars.slice(0, lo).join('') + '…'
+    }
+    const rx = c.measureText(text).width / 2 + 7
+    const x = clamp(body.x, rx + 3, w - rx - 3), y = body.y + nameY
+    const above = body.y + markY - (t.mark || t.locked || t.hidden || t.elevation ? 24 : 0)
+    const points = [{ x, y }, { x, y: above }, { x: x + rx + radius, y: body.y }, { x: x - rx - radius, y: body.y }]
+    const spot = points.find(q => q.x >= rx && q.x <= w - rx && q.y >= 12 && q.y <= h - 12 &&
+      !occupied.some(o => Math.abs(q.x - o.x) < o.rx + rx && Math.abs(q.y - o.y) < o.ry + 12))
+      || (priority(p) ? { x, y: clamp(y, 12, h - 12) } : undefined)
+    if (!spot) continue
+    occupied.push({ ...spot, rx, ry: 11 })
+    c.globalAlpha = t.hidden ? 0.57 : 1
+    tag(c, spot, text, 1, priority(p) ? '#a3ffe1' : '#fff')
+  }
   c.restore()
 }
 // The weather tint eases between targets; the scene redraws only while it is still moving.
@@ -728,6 +885,7 @@ export function render(
   s: State,
   cam: Camera,
   over: Overlay,
+  pieces: Pose[],
   invalidate: () => void,
 ) {
   const dpr = Math.min(2, devicePixelRatio || 1),
@@ -742,11 +900,13 @@ export function render(
     { z } = cam
   const scene = s.scene,
     grid = over.grid || scene.grid
-  c.setTransform(dpr, 0, 0, dpr, 0, 0)
+  const view = projection(cam)
+  const screen = () => c.setTransform(dpr, 0, 0, dpr, 0, 0)
+  screen()
   c.clearRect(0, 0, w, h)
+  if (view.rise) drawPlinth(c, s.board, view, grid.size * z)
   c.save()
-  c.translate(cam.x, cam.y)
-  c.scale(z, z)
+  c.transform(...view.matrix)
   c.fillStyle = '#27312e'
   c.fillRect(0, 0, width, height)
   const bg = image(url(s.board), invalidate)
@@ -795,25 +955,46 @@ export function render(
   }
   for (const m of marks) {
     if (m.id === over.editing?.id || privileged(m)) continue
-    drawMark(c, m, z)
+    if (isVolume(m, view)) {
+      c.save()
+      screen()
+      drawVolume(c, m, z, view, grid)
+      c.restore()
+    } else drawMark(c, m, z, undefined, view.rise ? dpr : undefined)
   }
-  for (const m of marks)
-    if (m.template && m.text) caption(c, markFrame(m, z).center, m.text, z, m.color)
-  const moving = new Map<string, Point & { size?: number }>(over.live.moving.map((m: any) => [m.id, m.point]))
   const assets = new Map(s.catalog.assets.map((a) => [a.id, a]))
-  for (const t of [...scene.pieces].sort((a, b) => a.layer - b.layer)) {
-    const pose = over.drag[t.id] || over.committing[t.id] || moving.get(t.id) || t
-    drawPiece(
-      c,
-      pose.size && pose.size !== t.size ? { ...t, size: pose.size } : t,
-      pose,
-      url(assets.get(t.asset)),
-      grid,
-      z,
-      over,
-      t.id === scene.battle.current,
-      invalidate,
-    )
+  c.save()
+  screen()
+  for (const m of marks) if (m.template && m.text) {
+    const p = view.project(markFrame(m, z).center)
+    p.y += volumeOffset(m, view, grid.size * z)
+    caption(c, p, m.text, 1, m.color)
+  }
+  c.restore()
+  const focus: Pose[] = []
+  const selected = new Set(over.selected)
+  const priority = (p: Pose) => selected.has(p.t.id) ? 3 : p.t.id === over.hover ? 2 :
+    p.t.id === scene.battle.current ? 1 : 0
+  const shown: Pose[] = []
+  const paint = (p: Pose) => {
+    const { t, body, radius, height: half } = p
+    if (body.x + radius < -300 || body.x - radius > w + 300 || body.y + half < -250 || body.y - half > h + 60) return
+    // Only previously painted figures can be occluded, including a cycled stack at equal depth.
+    const rank = view.rise && cam.cutaway ? priority(p) : 0
+    const faded = rank < 3 && focus.some(f => priority(f) > rank && Math.abs(f.body.x - body.x) < (radius + f.radius) * 0.82 &&
+      Math.abs(f.body.y - body.y) < (half + f.height) * 0.9)
+    if (rank && !faded) focus.push(p)
+    drawPiece(c, p, url(assets.get(t.asset)), grid, z, over, t.id === scene.battle.current, invalidate, view, faded)
+    if (view.rise && !faded) shown.push(p)
+  }
+  for (const p of pieces) {
+    pieceLight(c, p.t, grid)
+    if (!view.rise) {
+      c.save()
+      screen()
+      paint(p)
+      c.restore()
+    }
   }
   // Under the fog of war, so unexplored cells stay uniformly dark.
   const shadeWeather = weatherTint(over.weather || scene.weather, invalidate)
@@ -839,6 +1020,16 @@ export function render(
     c.fillRect(0, 0, width, height)
     c.restore()
     shade()
+  }
+  if (view.rise) {
+    // Lift authorized figures out of the ground clip, including at the board edge.
+    c.restore()
+    if (cam.walls) drawWalls(c, s, marks, cam, view, over, pieces, w, h, invalidate)
+    for (const p of pieces) if (p.t.elevation) drawTether(c, p, view, over.selected.includes(p.t.id))
+    for (const p of pieces) paint(p)
+    drawNames(c, pieces, shown, over, grid, z, scene.battle.current, w, h)
+    c.save()
+    c.transform(...view.matrix)
   }
   // Authoring layers: only render editing overlays belonging to the active layer.
   if (gm && layer === 'fog') {
@@ -875,8 +1066,11 @@ export function render(
     for (const m of marks) if (m.kind === 'light') drawLightControl(c, m, z, ids.has(m.id), ids.size === 1)
   }
   // Interactive door controls on the play layer (all doors for GM, visible doors for players if allowed).
-  for (const door of interactiveDoors(s, layer))
-    drawDoorControl(c, door, z, over.hoverDoor === door.id)
+  c.save()
+  screen()
+  for (const door of interactiveDoors(s, layer, over.live))
+    drawDoorControl(c, door, doorPoint(s, door, view, cam), z, over.hoverDoor === door.id)
+  c.restore()
   if (over.destination) {
     c.save()
     c.beginPath()
@@ -888,26 +1082,49 @@ export function render(
     c.restore()
   }
   if (over.measure.length) {
-    c.strokeStyle = '#ffdd7a'
-    c.lineWidth = 2 / z
-    c.beginPath()
-    path(c, over.measure)
-    c.stroke()
-    for (const p of over.measure) {
+    c.save()
+    screen()
+    const base = over.measure.map(p => view.project(p))
+    const route = over.spatial ? base.map((p, i) =>
+      raisedPoint(p, view, (over.measure[i].elevation || 0) * grid.size * z)) : base
+    if (route.some((p, i) => p !== base[i])) {
+      c.strokeStyle = '#ffdf8bd4'
+      c.lineWidth = 1.5
+      c.setLineDash([4, 4])
       c.beginPath()
-      c.arc(p.x, p.y, 4 / z, 0, Math.PI * 2)
+      path(c, base)
+      route.forEach((p, i) => path(c, [base[i], p]))
+      c.stroke()
+      c.setLineDash([])
+    }
+    c.strokeStyle = '#211c10bb'
+    c.lineWidth = 4
+    c.beginPath()
+    path(c, route)
+    c.stroke()
+    c.strokeStyle = '#ffdd7a'
+    c.lineWidth = 2
+    c.stroke()
+    for (const p of route) {
+      c.beginPath()
+      c.arc(p.x, p.y, 4, 0, Math.PI * 2)
       c.fillStyle = '#ffe397'
       c.fill()
     }
-    const p = over.measure[over.measure.length - 1]
-    tag(c, { x: p.x, y: p.y - 22 / z }, measure(over.measure, grid), z, '#ffdc7b')
+    const p = route[route.length - 1]
+    const label = over.spatial ? `斜距 ${spatialDistance(over.measure, grid).total} ${grid.unit}` : measure(over.measure, grid)
+    c.font = '500 12px system-ui'
+    const pad = Math.min(w / 2, c.measureText(label).width / 2 + 12)
+    tag(c, { x: clamp(p.x, pad, w - pad), y: clamp(p.y < 38 ? p.y + 24 : p.y - 24, 15, h - 15) }, label, 1, '#ffdc7b')
+    c.restore()
   }
   if (over.box) {
     const [a, b] = over.box
     c.save()
+    if (over.screenBox) screen()
     if (layer === 'wall' && a.x > b.x) c.setLineDash([6 / z, 4 / z])
     c.strokeStyle = '#88f7dd'
-    c.lineWidth = 1 / z
+    c.lineWidth = over.screenBox ? 1 : 1 / z
     c.fillStyle = '#69fbdf29'
     c.fillRect(a.x, a.y, b.x - a.x, b.y - a.y)
     c.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y)
@@ -916,21 +1133,20 @@ export function render(
   for (const sig of [...over.live.signals, ...(over.local ? [over.local] : [])] as any[]) {
     if (sig.kind === 'focus' || sig.kind === 'thunder' || (sig.kind === 'cursor' && !over.cursors)) continue
     c.strokeStyle = `hsl(${(Array.from(String(sig.user)).reduce((n, ch) => n + ch.charCodeAt(0), 0) * 23) % 360},85%,68%)`
-    c.lineWidth = 3 / z
     c.beginPath()
     if (sig.points) path(c, sig.points)
     else if (sig.kind === 'cursor')
       path(c, [sig, { x: sig.x + 5 / z, y: sig.y + 15 / z }, { x: sig.x + 14 / z, y: sig.y + 9 / z }], true)
     else c.arc(sig.x, sig.y, (sig.kind === 'laser' ? 6 : 22) / z, 0, Math.PI * 2)
+    if (view.rise) screen()
+    c.lineWidth = view.rise ? 3 : 3 / z
     c.stroke()
   }
   c.restore()
   const active = over.editing || over.draft || marks.find(m => m.id === over.selectedMark)
   if (active && (active.id === over.selectedMark || active.template)) {
     c.save()
-    c.translate(cam.x, cam.y)
-    c.scale(z, z)
-    drawFrame(c, active, z, active.id === over.selectedMark, grid, cam, w, h)
+    drawFrame(c, active, z, active.id === over.selectedMark, grid, view, w, h, pieces)
     c.restore()
   }
 }

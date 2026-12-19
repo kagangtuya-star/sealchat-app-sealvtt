@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ancestors, maskSize, resolvePreset, type Point, type State } from './model'
+import { ancestors, resolvePreset, type Point, type State } from './model'
+import { pieceAnchor, projection, visibleAt } from './projection'
 import { snap, type Camera } from './render'
 import { arrange, type Deployment, type Formation, type Numbering, type Placement } from './deployment'
 import { url } from './assets'
@@ -49,15 +50,23 @@ const preview = computed(() => {
     mode: mode.value, gap: Number(gap.value) || 0, columns: cols.value, angle: Number(angle.value) || 0,
     radius: radius.value || autoRadius.value, seed: seed.value,
   }, snap)
-  const { step, cols: width } = maskSize(board)
   const items = points.map((p, i) => {
     const t = entries.value[i]
-    const blocked = !gm && !!mask && Number(mask[Math.floor(p.y / step) * width + Math.floor(p.x / step)]) < 2
-    return { ...p, asset: t.asset.id, blocked, src: url(t.asset), rotation: t.rotation, size: t.size * g.size }
+    const blocked = !gm && !visibleAt(board, mask, props.state.edges, p)
+    const art = view.value.rise && t.standee
+    return { ...p, asset: t.asset.id, blocked, art, src: art && art !== 'token' ? art : url(t.asset),
+      rotation: t.rotation, size: t.size * g.size, elevation: (t.elevation || 0) * g.size }
   })
   return { items, error: error || (items.some(t => t.blocked) ? '请将编队移到可见区域' : '') }
 })
-const screen = (p: Point) => ({ left: `${props.cam.x + p.x * props.cam.z}px`, top: `${props.cam.y + p.y * props.cam.z}px` })
+const view = computed(() => projection(props.cam))
+const cssPoint = (p: Point) => ({ left: `${p.x}px`, top: `${p.y}px` })
+function ghost(t: typeof preview.value.items[number]) {
+  const r = t.size * props.cam.z * 0.46
+  const { body, height } = pieceAnchor(t, r, !!t.art, view.value, t.elevation * props.cam.z)
+  return { ...cssPoint(body), width: `${2 * r}px`, height: `${2 * height}px`,
+    transform: `translate(-50%, -50%) rotate(${view.value.rise ? 0 : t.rotation}deg)` }
+}
 const center = computed(() => {
   const items = preview.value.items
   if (!items.length) return anchor.value
@@ -67,8 +76,9 @@ const center = computed(() => {
 })
 const right = ref(false), top = ref(false)
 function positionPanel() {
-  right.value = props.cam.x + center.value.x * props.cam.z < innerWidth / 2
-  top.value = props.cam.y + center.value.y * props.cam.z > innerHeight * .57
+  const p = view.value.project(center.value)
+  right.value = p.x < innerWidth / 2
+  top.value = p.y > innerHeight * .57
 }
 watch(() => props.request.hover, hover => {
   if (!hover) positionPanel()
@@ -122,10 +132,10 @@ onBeforeUnmount(() => {
     <div class="surface" @pointerdown="start" @pointermove="move" @lostpointercapture="moving = false; positionPanel()"
       @wheel.prevent="zoom(Math.exp(-$event.deltaY * .0015), { x: $event.clientX, y: $event.clientY })">
       <img v-for="(t,i) in preview.items" :key="i" class="ghost" draggable="false" alt=""
-        :class="{ invalid: t.blocked || (preview.error && !preview.items.some(p => p.blocked)) }"
-        :style="{ ...screen(t), width: `${t.size * cam.z * .92}px`, transform: `translate(-50%, -50%) rotate(${t.rotation}deg)` }"
+        :class="{ art: t.art, invalid: t.blocked || (preview.error && !preview.items.some(p => p.blocked)) }"
+        :style="ghost(t)"
         :src="t.src" />
-      <div v-if="preview.items.length" class="anchor" :style="screen(center)">
+      <div v-if="preview.items.length" class="anchor" :style="cssPoint(view.project(center))">
         <strong v-if="mode === 'stack'">{{ count }}</strong>
         <Icon v-else name="crosshair" :size="18" />
       </div>
@@ -166,6 +176,7 @@ onBeforeUnmount(() => {
 .ghost, .anchor { position: absolute; pointer-events: none; }
 .ghost { aspect-ratio: 1; object-fit: contain; border-radius: 50%; opacity: .72; outline: 2px solid var(--mint); }
 .ghost.invalid { outline: 2px dashed #ff8076; }
+.ghost.art { object-position: bottom; border-radius: 3px; }
 .anchor { transform: translate(-50%, -50%); display: grid; place-items: center; min-width: 24px; height: 24px;
   color: var(--mint); background: #101615dc; border-radius: 50%; }
 .deploy-panel { left: 12px; top: 50%; transform: translateY(-50%); width: min(288px, 100vw - 24px);

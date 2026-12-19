@@ -1,43 +1,44 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Grid, State } from './model'
-import { pieceLayout, type Camera, type Overlay } from './render'
+import type { Camera, Overlay } from './render'
+import { projection, type Pose } from './projection'
 
 // JRPG-style cursor on the token whose turn it is. CSS animates it, so the canvas never redraws per frame.
-const props = defineProps<{ state: State; cam: Camera; over: Overlay; grid: Grid }>()
+const props = defineProps<{ pose: Pose; cam: Camera; over: Overlay }>()
 const marker = computed(() => {
-  const { state, cam, over, grid } = props
-  const id = state.scene.battle.ids.length ? state.scene.battle.current : ''
-  const t = id && state.scene.pieces.find(p => p.id === id)
-  if (!t) return
-  const pose = over.drag[t.id] || over.committing[t.id] || over.live.moving.find((m: any) => m.id === t.id)?.point || t
-  const { radius } = pieceLayout({ ...t, size: pose.size ?? t.size }, grid, cam.z)
-  const size = Math.max(84, 2 * radius + 48)
+  const { pose, cam, over } = props
+  const view = projection(cam)
+  const { foot, radius } = pose
+  const size = view.rise ? Math.max(38, 2 * radius + 23) : Math.max(84, 2 * radius + 48)
   return {
     style: {
-      left: `${pose.x * cam.z + cam.x - size / 2}px`,
-      top: `${pose.y * cam.z + cam.y - size / 2}px`,
+      left: `${foot.x - size / 2}px`,
+      top: `${foot.y - size / 2}px`,
       width: `${size}px`,
       height: `${size}px`,
+      '--squash': view.squash,
+      '--offset': `${Math.max(0, pose.lift + pose.height + 12 - size / 2)}px`,
     },
     // The HUD's caption sits where the arrow would bob.
-    arrow: over.hud !== t.id,
+    arrow: over.hud !== pose.t.id,
   }
 })
 const chevrons = [45, 135, 225, 315]
 </script>
 
 <template>
-  <div v-if="marker" class="turn" :style="marker.style" aria-hidden="true">
-    <div class="glow" />
-    <svg class="spin" viewBox="-50 -50 100 100">
-      <circle r="46" class="track" vector-effect="non-scaling-stroke" />
-      <circle r="46" class="dash" vector-effect="non-scaling-stroke" />
-      <path v-for="a in chevrons" :key="a" :transform="`rotate(${a})`" d="M0 -36 L-8 -49 L0 -45.5 L8 -49 Z" class="chevron" />
-    </svg>
-    <svg class="spin reverse" viewBox="-50 -50 100 100">
-      <circle r="39.5" class="inner" vector-effect="non-scaling-stroke" />
-    </svg>
+  <div class="turn" :style="marker.style" aria-hidden="true">
+    <div class="ground">
+      <div class="glow" />
+      <svg class="spin" viewBox="-50 -50 100 100">
+        <circle r="46" class="track" vector-effect="non-scaling-stroke" />
+        <circle r="46" class="dash" vector-effect="non-scaling-stroke" />
+        <path v-for="a in chevrons" :key="a" :transform="`rotate(${a})`" d="M0 -36 L-8 -49 L0 -45.5 L8 -49 Z" class="chevron" />
+      </svg>
+      <svg class="spin reverse" viewBox="-50 -50 100 100">
+        <circle r="39.5" class="inner" vector-effect="non-scaling-stroke" />
+      </svg>
+    </div>
     <svg v-if="marker.arrow" class="arrow" viewBox="0 0 24 26">
       <path d="M12 24 L2 9 H8 V2 H16 V9 H22 Z" />
       <path d="M12 19 L6 11 H10 V5" class="shine" />
@@ -53,6 +54,7 @@ const chevrons = [45, 135, 225, 315]
   --gold: #ffd166;
 }
 .turn svg { position: absolute; overflow: visible; }
+.ground { position: absolute; inset: 0; transform: scaleY(var(--squash)); }
 .spin { inset: 0; width: 100%; height: 100%; animation: spin 7s linear infinite; }
 .spin.reverse { animation-duration: 11s; animation-direction: reverse; }
 .track { fill: none; stroke: #2b1b00b0; stroke-width: 6.5px; }
@@ -69,7 +71,7 @@ const chevrons = [45, 135, 225, 315]
 }
 .arrow {
   left: 50%;
-  bottom: calc(100% + 4px);
+  bottom: calc(100% + 4px + var(--offset));
   width: 30px;
   height: 33px;
   margin-left: -15px;

@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { clamp, effects, ringStyles, type Bar, type Effect, type Grid, type Piece, type RingStyle } from './model'
 import { pieceLayout, type Camera, type Overlay } from './render'
+import type { Pose } from './projection'
 import type { QuickMenu } from './interaction'
 import type { connection } from './connection'
 import Icon from './Icon.vue'
@@ -15,6 +16,7 @@ const props = defineProps<{
   cam: Camera
   over: Overlay
   grid: Grid
+  displayed: Pose[]
 }>()
 const emit = defineEmits<{ close: []; inspect: []; form: []; batch: [action: string] }>()
 const ids = props.menu.tokens.map(t => t.id)
@@ -45,12 +47,13 @@ function applyRing(ring: RingStyle, color?: string) {
 }
 
 const frame = computed(() => {
-  const { cam, over, grid } = props
+  const { cam, displayed, grid } = props
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
-  for (const t of tokens.value) {
-    const pose = over.drag[t.id] || over.committing[t.id] || t
-    const { corner } = pieceLayout({ ...t, size: pose.size ?? t.size }, grid, cam.z)
-    const x = pose.x * cam.z + cam.x, y = pose.y * cam.z + cam.y
+  const targets = displayed.filter(p => ids.includes(p.t.id))
+  if (!targets.length) return { display: 'none' }
+  for (const pose of targets) {
+    const { corner } = pieceLayout(pose.t, grid, cam.z, false, pose)
+    const { x, y } = pose.body
     left = Math.min(left, x - corner)
     top = Math.min(top, y - corner)
     right = Math.max(right, x + corner)
@@ -59,22 +62,36 @@ const frame = computed(() => {
   // Keep both button columns apart when the token is tiny on screen.
   const grow = (a: number, b: number) => Math.max(0, 64 - (b - a)) / 2
   const gx = grow(left, right), gy = grow(top, bottom)
-  const width = right - left + 2 * gx, height = bottom - top + 2 * gy
+  const raised = cam.pitch < 90
+  const width = Math.min(right - left + 2 * gx, raised ? Math.max(64, innerWidth - 120) : Infinity)
+  const height = Math.min(bottom - top + 2 * gy, raised ? Math.max(64, innerHeight - 220) : Infinity)
   // Keep the resource panel clear of the side columns on small tokens.
   const column = Math.max(4, props.gm ? 5 : 2)
   const reach = Math.max(height / 2 + 12, (column * 38 + (column - 1) * 7) / 2 + 8)
+  const barPanel = Math.min(320, Math.max(236, width), innerWidth - 16)
+  let x = (left + right) / 2, y = (top + bottom) / 2
+  if (raised) {
+    // Keep both columns and the first resource accessible even at high altitude or near a corner.
+    const margin = Math.max(barPanel / 2 + 8, width / 2 + 60)
+    x = clamp(x, margin, innerWidth - margin)
+    const min = Math.max(reach, height / 2 + 82)
+    const available = innerHeight - (innerHeight >= 400 ? 112 : 0)
+    const below = Math.min(36 + rows.value.length * 35, Math.max(40, available - min - reach))
+    y = clamp(y, min, Math.max(min, available - reach - below))
+  }
   const panelWidth = 234, panelHeight = 188
-  const after = right + gx + 62, before = left - gx - 62 - panelWidth
+  const after = x + width / 2 + 62, before = x - width / 2 - 62 - panelWidth
   const fitsRight = after + panelWidth + 8 <= window.innerWidth
   const stacked = !fitsRight && before < 8
-  const ringX = stacked ? (left + right - panelWidth) / 2 : fitsRight ? after : before
-  const below = (top + bottom) / 2 + reach
+  const ringX = stacked ? x - panelWidth / 2 : fitsRight ? after : before
+  const below = y + reach
   const ringY = stacked
-    ? below + panelHeight + 8 <= window.innerHeight ? below : (top + bottom) / 2 - reach - panelHeight
-    : (top + bottom - panelHeight) / 2
+    ? below + panelHeight + 8 <= window.innerHeight ? below : y - reach - panelHeight
+    : y - panelHeight / 2
   return {
-    left: `${left - gx}px`, top: `${top - gy}px`, width: `${width}px`, height: `${height}px`,
-    '--panel': `${Math.max(236, width)}px`, '--reach': `${reach}px`,
+    left: `${x - width / 2}px`, top: `${y - height / 2}px`, width: `${width}px`, height: `${height}px`,
+    '--panel': `${barPanel}px`, '--reach': `${reach}px`,
+    '--bar-limit': raised ? `${Math.max(36, innerHeight - below - (innerHeight >= 400 ? 112 : 6))}px` : 'none',
     '--ring-x': `${ringX}px`, '--ring-y': `${ringY}px`,
   }
 })
@@ -465,7 +482,8 @@ onBeforeUnmount(() => {
   gap: 5px;
 }
 .hud-top { bottom: calc(100% + 12px); max-width: min(320px, 100% + 16px); }
-.hud-bottom { top: calc(50% + var(--reach)); width: var(--panel); max-width: 320px; }
+.hud-bottom { top: calc(50% + var(--reach)); width: var(--panel); max-height: var(--bar-limit); overflow: auto; }
+.hud-bottom > * { flex-shrink: 0; }
 .pill {
   display: inline-flex;
   align-items: center;
@@ -577,10 +595,10 @@ onBeforeUnmount(() => {
   @keyframes slide-in { from { opacity: 0; transform: translateX(-8px); } }
 }
 .hud-effects {
-  position: absolute;
-  top: 50%;
-  left: calc(100% + 62px);
-  transform: translateY(-50%);
+  position: fixed;
+  z-index: 1;
+  top: clamp(8px, var(--ring-y), 100dvh - 132px);
+  left: clamp(8px, var(--ring-x), 100vw - 170px);
   display: grid;
   grid-template-columns: repeat(4, 34px);
   gap: 4px;
