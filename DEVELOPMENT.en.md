@@ -19,6 +19,9 @@ apps/sealchat-vtt/
 │   ├── connection.ts       # SealChat Embed RPC/Realtime client, delta sync & interpolation
 │   ├── interaction.ts      # Canvas pointer, keyboard, selection & drag lease controller
 │   ├── render.ts           # Canvas 2D board, fog, token & mark renderer
+│   ├── projection.ts       # Orthographic camera, inverse mapping and shared token layout
+│   ├── diorama.ts          # Bases, ground shadows, clipped wall surfaces and door animation
+│   ├── spatial.ts          # Spatial ruler, projected volumes and containment tests
 │   ├── weather.ts          # Procedural animated weather particle & cloud engine
 │   ├── assets.ts           # Asset URL resolver and image cache
 │   ├── markGeometry.ts     # Mark bounding boxes, handle hit-testing & spell sizing
@@ -59,6 +62,12 @@ Permissions are resolved strictly from `ctx.executionUser`—client-supplied rol
 - `canManageChannel`: Channel app manager—grants GM control for the current channel (switching boards, fog, walls, lighting, initiative, hidden tokens, manager fields) without world library admin rights.
 - `canSendMessage`: Standard player—can move/edit public unlocked tokens, upload/manage own assets, and edit PL notes. Members without send permission are treated as read-only spectators.
 - **Role Re-Projection**: Clients re-fetch visible state after permission changes instead of reusing stale delta baselines. Channel GM actions notify only the active channel, while catalog updates broadcast across the world instance.
+
+### Tabletop Coordinates & Sync
+- Board data, gestures and signals use 2D world coordinates. Camera transforms use CSS pixels; only drawing uses DPR. Rendering, picking, the HUD and turn marker share `poses`. Camera and display preferences are local. Weather and backdrop layers are separate from the main canvas.
+- `elevation` ranges from -100 to 100 cells, with screen displacement capped at 160 CSS pixels. `standee` is empty, `token`, or a validated attachment URL. Both use existing token versions, templates, batch editing and undo. The GM publishes `backdrop` with an independent version. Never use private art in shared templates or backgrounds.
+- The local spatial ruler sums `hypot(horizontal pixels / grid.size, elevation delta) * grid.distance` before rounding, independent of display clamping. Planar mode retains grid metrics. Templates sync 2D control points and optional `volume` (default on), `elevation` (default 0), `thickness` (default 1 cell). Clients reuse projected outlines for painting and picking and test visible token centres at their actual heights. Movement, sight and lighting still use the ground plane.
+- The worker clips wall segments before sending them. Player `surfaces` codes correspond to `colliders` in order (`w` wall, `d` permitted door, `g` transparent window, `s` opaque window). `openDoors` contains only authorized open segments. Live masking can further restrict this geometry but cannot reveal new areas.
 
 ### Storage Limits & Runtime Semantics
 - **Scene Storage (`backend/worker.ts`)**: Up to **150 tokens** and **350 marks** per scene; conservative serialized size under **88,000 bytes**, automatically sharded copy-on-write (`part:<id>:<offset>`) above **58,000 bytes**. Because scenes contain private data, they are never stored in public `state`.
