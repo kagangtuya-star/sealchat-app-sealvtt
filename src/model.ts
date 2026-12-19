@@ -45,6 +45,10 @@ export type RingStyle = keyof typeof ringStyles
 export type Bar = { name: string; value: number; max: number; color: string; private?: boolean }
 export type Piece = Point & {
   aspect?: number
+  // Empty: framed badge. "token": uncropped token. Otherwise an attachment URL.
+  standee?: string
+  // Signed grid cells above the ground. Does not change the rules for movement or sight.
+  elevation?: number
   id: string
   asset: string
   name: string
@@ -87,6 +91,9 @@ export type Mark = {
   rotation?: number
   fontSize?: number
   template?: boolean
+  volume?: boolean
+  elevation?: number
+  thickness?: number
 }
 export const isText = (m: Mark) => m.kind === 'text' || m.kind === 'note'
 export function rotate(p: Point, pivot: Point, degrees: number): Point {
@@ -242,10 +249,19 @@ export const weatherPresets: WeatherPreset[] = [
 export const weatherPresetGroups = Array.from(new Set(weatherPresets.map((p) => p.group)))
 export type DoorView = { id: string; version: number; center: Point; open: boolean }
 export type Collider = [number, number, number, number]
+export const backdropMaterials = { Wood: '木桌', Stone: '岩石', Grass: '草原', Water: '水面', Sand: '沙地' }
+export type Backdrop = { far: string; near: string; nearOpacity: number; dim: number; parallax: number; version: number }
+export const defaultBackdrop = (): Backdrop => ({
+  far: 'Wood', near: '', nearOpacity: 0.6, dim: 0.55, parallax: 0.45, version: 0,
+})
 export type Scene = {
+  backdrop?: Backdrop
   glows?: (Point & { radius: number; color: string; opacity: number; beam?: Mark['beam'] })[]
   doors?: DoorView[]
   colliders?: Collider[]
+  // Player-only surface codes parallel to clipped colliders: wall, door, glass, shutter.
+  surfaces?: string
+  openDoors?: Collider[]
   grid: Grid
   pieces: Piece[]
   marks: Mark[]
@@ -357,6 +373,8 @@ export const battle = (): Battle => ({ ids: [], current: '', round: 1, dice: '1d
 export type TokenDefaults = Omit<Piece, 'id' | 'asset' | 'name' | 'x' | 'y' | 'score' | 'version' | 'effects'>
 export type TokenPreset = Partial<TokenDefaults>
 export const tokenDefaults = (): TokenDefaults => ({
+  standee: '',
+  elevation: 0,
   size: 1,
   rotation: 0,
   layer: 0,
