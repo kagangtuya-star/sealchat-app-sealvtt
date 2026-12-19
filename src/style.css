@@ -254,6 +254,9 @@ label select {
   position: relative;
   margin-left: -5px;
 }
+.faces .avatar > img:not([hidden]) + span {
+  display: none;
+}
 .faces .avatar:nth-child(2) {
   background: #774d41;
 }

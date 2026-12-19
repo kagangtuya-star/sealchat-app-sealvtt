@@ -383,10 +383,10 @@ onBeforeUnmount(api.stop)
       <div v-if="bars.top || state.preview || !connected" class="float presence row">
         <button v-if="bars.top || !connected" title="在线成员" @click="open('members')" class="faces">
           <span v-for="m in members.slice(0, 3)" :key="m.userId" class="avatar" :title="m.displayName">
-            {{ Array.from(m.displayName?.trim() || m.userId || '?')[0] }}
             <img v-if="m.avatar" :key="m.avatar" :src="m.avatar" alt="" hidden
               @load="($event.target as HTMLImageElement).hidden = false"
               @error="($event.target as HTMLImageElement).hidden = true" />
+            <span>{{ Array.from(m.displayName?.trim() || m.userId || '?')[0] }}</span>
           </span>
           <span v-if="members.length > 3">+{{ members.length - 3 }}</span
           ><i :class="{ offline: !connected }" />
