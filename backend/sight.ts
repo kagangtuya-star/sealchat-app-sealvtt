@@ -1,5 +1,5 @@
 import { breakIntersections, computeViewport, type Segment } from '../src/legacy/helpers/visibility.ts'
-import { blocksMovement, blocksSight, doorMidpoint, wallColliders } from '../src/collision.ts'
+import { blocksMovement, blocksSight, doorMidpoint, visibleWallRuns, wallColliders } from '../src/collision.ts'
 import {
   distance,
   fogs,
@@ -299,34 +299,32 @@ export function explore(scene: Scene, board: Board, update: boolean, previous?: 
   const reuseWalls = frame.unchanged && previous && previous.player.allowPlayerDoors === scene.allowPlayerDoors
   const doors: DoorView[] = reuseWalls ? previous.player.doors ?? [] : []
   const colliders: Collider[] = reuseWalls ? previous.player.colliders ?? [] : []
+  let surfaces = reuseWalls ? previous.player.surfaces || '' : ''
+  const openDoors: Collider[] = reuseWalls ? previous.player.openDoors ?? [] : []
   const { step } = maskSize(board)
   if (!reuseWalls) for (const m of scene.marks) {
     const [a, b] = m.points
     if (!b) continue
+    let door = false
     if (scene.allowPlayerDoors && m.kind === 'door') {
       const center = doorMidpoint(m.points)
-      if (view.onWall(a, b, center)) doors.push({ id: m.id, version: m.version, center, open: m.open })
+      door = view.onWall(a, b, center)
+      if (door) doors.push({ id: m.id, version: m.version, center, open: m.open })
     }
-    if (!blocksMovement(m)) continue
+    if (!door && !blocksMovement(m)) continue
+    const code = door ? 'd' : m.kind === 'window' ? m.open ? 'g' : 's' : 'w'
+    const emit = (segment: Collider) => {
+      if (door && m.open) openDoors.push(segment)
+      else {
+        colliders.push(segment)
+        surfaces += code
+      }
+    }
     if (!view.masked) {
-      colliders.push([a.x, a.y, b.x, b.y])
+      emit([a.x, a.y, b.x, b.y])
       continue
     }
-    // Send only contiguous visible samples at the refined mask resolution.
-    const count = Math.max(2, Math.ceil(distance(a, b) * 3 / step))
-    let start: Point | undefined, end: Point | undefined
-    for (let i = 0; i <= count; i++) {
-      const p = { x: a.x + (b.x - a.x) * (i / count), y: a.y + (b.y - a.y) * (i / count) }
-      const seen = view.onWall(a, b, p)
-      if (seen) {
-        start ??= p
-        end = p
-      }
-      if (!seen || i === count) {
-        if (start && end && start !== end) colliders.push([start.x, start.y, end.x, end.y])
-        start = end = undefined
-      }
-    }
+    visibleWallRuns(a, b, step, p => view.onWall(a, b, p), emit)
   }
   const player: Scene = {
     ...scene,
@@ -336,7 +334,8 @@ export function explore(scene: Scene, board: Board, update: boolean, previous?: 
         x: a.x, y: a.y, radius: distance(a, b), color, opacity: opacity ?? 1, ...(beam ? { beam } : {}),
       })),
     ...(doors.length ? { doors } : {}),
-    ...(colliders.length ? { colliders } : {}),
+    ...(colliders.length ? { colliders, surfaces } : {}),
+    ...(openDoors.length ? { openDoors } : {}),
     memory: '',
     pieces: view.pieces,
     marks: scene.marks.filter((m) => !privileged(m) && visibleMark(m, view.visible)),

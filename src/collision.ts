@@ -29,6 +29,25 @@ export function doorMidpoint(points: Point[]): Point {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
 }
 
+// Use the same refined mask resolution for snapshots and transient client-side occlusion.
+export function visibleWallRuns(a: Point, b: Point, step: number, visible: (p: Point) => boolean,
+  emit: (segment: Collider) => void) {
+  const count = Math.max(2, Math.ceil(distance(a, b) * 3 / step))
+  let start: Point | undefined, end: Point | undefined
+  for (let i = 0; i <= count; i++) {
+    const p = { x: a.x + (b.x - a.x) * (i / count), y: a.y + (b.y - a.y) * (i / count) }
+    const seen = visible(p)
+    if (seen) {
+      start ??= p
+      end = p
+    }
+    if (!seen || i === count) {
+      if (start && end && start !== end) emit([start.x, start.y, end.x, end.y])
+      start = end = undefined
+    }
+  }
+}
+
 type Hit = { t: number; nx: number; ny: number }
 
 function segmentHit(a: Point, b: Point, seg: Collider): Hit | null {

@@ -19,12 +19,21 @@ test('fog clips collision runs and only exposes a door at its visible midpoint',
   const { player } = explore(scene, board, false)
   assert.equal(player.doors, undefined)
   assert.equal(player.colliders.length, 2)
+  assert.equal(player.surfaces, 'ww')
   assert.ok(player.colliders[0][2] < 350 && player.colliders[1][0] > 850)
   assert.throws(() => edit(scene, board, catalog, false, { op: 'toggleDoor', id: 'd' }, () => false),
     { code: 'PERMISSION_DENIED' })
   fog.points[1].x = 500
   assert.deepEqual(explore(scene, board, false).player.doors,
     [{ id: 'd', version: 1, open: false, center: { x: 600, y: 200 } }])
+  assert.equal(explore(scene, board, false).player.surfaces, 'dd')
+  door.open = true
+  const open = explore(scene, board, false).player
+  assert.equal(open.colliders, undefined)
+  assert.equal(open.openDoors.length, 2)
+  assert.ok(open.openDoors[0][2] < 350 && open.openDoors[1][0] > 500)
+  scene.allowPlayerDoors = false
+  assert.equal(explore(scene, board, false).player.openDoors, undefined)
 })
 
 test('DD2VTT preserves the board grid, wall types and open states without exporting scene data', () => {
