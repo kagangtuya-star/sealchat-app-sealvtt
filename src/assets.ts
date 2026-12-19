@@ -1,9 +1,11 @@
-import { builtinOf, type Asset, type Board } from './model'
+import { backdropMaterials, builtinOf, type Asset, type Board } from './model'
 const files = import.meta.glob('./legacy/*/*.{jpg,png}', { eager: true, import: 'default' }) as Record<
   string,
   string
 >
 const bundled = new Set(Object.values(files))
+export const backdropUrl = (key: string) => Object.keys(backdropMaterials).includes(key)
+  ? files[`./legacy/maps/${key}.jpg`] : key
 export function url(a?: Asset) {
   if (!a) return ''
   const id = builtinOf(a)
