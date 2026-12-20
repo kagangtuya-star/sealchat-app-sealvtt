@@ -3,7 +3,7 @@
   "kind": "sealchat-channel-app",
   "id": "sealchat.app.sealchat-vtt",
   "name": "SealChat VTT",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "interop": {
     "apiVersion": "1.0.0",
     "exports": {
