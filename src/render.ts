@@ -44,6 +44,7 @@ export type Overlay = {
   layerDraft?: Mark[]
   selectedMark?: string
   handles?: boolean
+  posture?: Record<string, Partial<Pick<Piece, 'rotation' | 'tilt' | 'elevation'>>>
   drag: Record<string, Point & { size?: number }>
   committing: Record<string, Point & { size?: number; version: number }>
   draft?: Mark
@@ -397,13 +398,16 @@ function drawFrame(c: Ctx, m: Mark, z: number, selected: boolean, grid: Grid, vi
 }
 export function pieceLayout(t: Piece, grid: Grid, z: number, active = false, pose?: Pose) {
   const radius = t.size * grid.size * 0.46 * z
+  const shape = pose?.lean
+  const extent = shape && pose ? Math.abs(shape.b) * radius + Math.abs(shape.d) * pose.height : 0
   const corner = Math.max(14, (pose?.height ?? radius) + 5)
   const barWidth = radius * 2
   const orbit = Math.max(radius, (t.effects?.length || 0) * 3.3)
   const ringEdge = t.ring === 'double' ? 4 : t.ring && t.ring !== 'none' ? 2 : 0
   const edge = active ? (t.ring === 'double' ? 8 : 6) : ringEdge
   const barTop = Math.max(radius + edge + 3, (t.effects?.length ?? 0) >= 2 ? orbit + 13 : 0,
-    pose?.lift ? pose.lift + radius * 0.7 + 5 : 0)
+    pose?.lift ? pose.lift + radius * 0.7 + 5 : 0,
+    shape && pose ? pose.center.y - pose.body.y + extent + 6 : 0)
   const compact = barWidth < 54
   const barHeight = compact ? barWidth * 0.12 : 18
   const row = barHeight + (compact ? barWidth * 0.05 : 3)
@@ -649,6 +653,13 @@ function drawPiece(c: Ctx, pose: Pose, src: string, grid: Grid, z: number, over:
   if (faded) c.globalAlpha *= 0.32
   if (view.rise) drawBase(c, pose, view, selected, active)
   c.translate(body.x, body.y)
+  c.save()
+  if (pose.lean) {
+    const { a, b, c: shear, d } = pose.lean
+    c.translate(0, pose.lift)
+    c.transform(a, b, shear, d, 0, 0)
+    c.translate(0, -pose.lift)
+  }
   if (art) {
     const factor = Math.min(radius * 2 / art.naturalWidth, height * 2 / art.naturalHeight)
     const w = factor * art.naturalWidth, h = factor * art.naturalHeight
@@ -667,7 +678,10 @@ function drawPiece(c: Ctx, pose: Pose, src: string, grid: Grid, z: number, over:
       c.stroke()
     }
   }
+  c.restore()
   if (faded) { c.restore(); return }
+  c.save()
+  c.translate(pose.center.x - body.x, pose.center.y - body.y)
   const statuses = t.effects || []
   statuses.forEach((key, i) => {
     const angle = -Math.PI / 2 + i * 2 * Math.PI / statuses.length
@@ -686,6 +700,7 @@ function drawPiece(c: Ctx, pose: Pose, src: string, grid: Grid, z: number, over:
       c.strokeRect(x * corner - 4, y * corner - 4, 8, 8)
     }
   }
+  c.restore()
   // The HUD shows editable copies of the bars and captions.
   if (over.hud === t.id) {
     c.restore()

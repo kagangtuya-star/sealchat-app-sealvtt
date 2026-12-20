@@ -53,7 +53,7 @@ const frame = computed(() => {
   if (!targets.length) return { display: 'none' }
   for (const pose of targets) {
     const { corner } = pieceLayout(pose.t, grid, cam.z, false, pose)
-    const { x, y } = pose.body
+    const { x, y } = pose.center
     left = Math.min(left, x - corner)
     top = Math.min(top, y - corner)
     right = Math.max(right, x + corner)
