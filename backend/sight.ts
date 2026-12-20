@@ -1,5 +1,6 @@
 import { breakIntersections, computeViewport, type Segment } from '../src/legacy/helpers/visibility.ts'
 import { blocksMovement, blocksSight, doorMidpoint, visibleWallRuns, wallColliders } from '../src/collision.ts'
+import { cellOrigin, encodeHeights, heights } from '../src/terrain.ts'
 import {
   distance,
   fogs,
@@ -326,8 +327,29 @@ export function explore(scene: Scene, board: Board, update: boolean, previous?: 
     }
     visibleWallRuns(a, b, step, p => view.onWall(a, b, p), emit)
   }
+  let terrain = scene.terrain
+  if (terrain && !terrain.data) terrain = undefined
+  if (terrain && view.masked) {
+    if (frame.unchanged && previous?.player.terrain?.version === terrain.version) terrain = previous.player.terrain
+    else {
+      // Never send the private height array. Manual fog overrides even explored cells.
+      const cells = heights(terrain).slice(), { cols } = maskSize(board)
+      let any = false
+      for (let i = 0; i < cells.length; i++) {
+        if (!cells[i]) continue
+        const a = cellOrigin(terrain, i)
+        const x = (Math.max(0, a.x) + Math.min(board.width, a.x + terrain.size)) / 2
+        const y = (Math.max(0, a.y) + Math.min(board.height, a.y + terrain.size)) / 2
+        const v = view.visibility({ x, y })
+        if (v >= 2 || (v === 1 && memory[Math.floor(y / step) * cols + Math.floor(x / step)] === '1')) any = true
+        else cells[i] = 0
+      }
+      terrain = any ? { ...terrain, data: encodeHeights(cells) } : undefined
+    }
+  }
   const player: Scene = {
     ...scene,
+    terrain,
     // Project only the visible glow, never the editable light or its handles.
     glows: scene.marks.filter(m => m.kind === 'light' && !m.open && view.visible(m.points[0]))
       .map(({ points: [a, b], color, opacity, beam }) => ({
