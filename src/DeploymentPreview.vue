@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ancestors, resolvePreset, type Point, type State } from './model'
-import { pieceAnchor, projection, visibleAt } from './projection'
+import { pieceAnchor, pieceTransform, projection, visibleAt } from './projection'
 import { groundHeight } from './terrain'
 import { snap, type Camera } from './render'
 import { arrange, type Deployment, type Formation, type Numbering, type Placement } from './deployment'
@@ -56,7 +56,7 @@ const preview = computed(() => {
     const blocked = !gm && !visibleAt(board, mask, props.state.edges, p)
     const art = view.value.rise && t.standee
     return { ...p, asset: t.asset.id, blocked, art, src: art && art !== 'token' ? art : url(t.asset),
-      rotation: t.rotation, size: t.size * g.size, elevation: (t.elevation || 0) * g.size }
+      rotation: t.rotation, tilt: t.tilt || 0, size: t.size * g.size, elevation: (t.elevation || 0) * g.size }
   })
   return { items, error: error || (items.some(t => t.blocked) ? '请将编队移到可见区域' : '') }
 })
@@ -64,10 +64,13 @@ const view = computed(() => projection(props.cam))
 const cssPoint = (p: Point) => ({ left: `${p.x}px`, top: `${p.y}px` })
 function ghost(t: typeof preview.value.items[number]) {
   const r = t.size * props.cam.z * 0.46
-  const { body, height } = pieceAnchor(t, r, !!t.art, view.value, t.elevation * props.cam.z,
+  const { body, height, lift } = pieceAnchor(t, r, !!t.art, view.value, t.elevation * props.cam.z,
     groundHeight(props.state.scene.terrain, t))
+  const m = pieceTransform(t.tilt, (props.cam.yaw + t.rotation) * Math.PI / 180, view.value)
+  const transform = m ? `matrix(${m.a},${m.b},${m.c},${m.d},${-m.c * lift},${(1 - m.d) * lift})` :
+    `rotate(${view.value.rise ? 0 : t.rotation}deg)`
   return { ...cssPoint(body), width: `${2 * r}px`, height: `${2 * height}px`,
-    transform: `translate(-50%, -50%) rotate(${view.value.rise ? 0 : t.rotation}deg)` }
+    transform: `translate(-50%, -50%) ${transform}` }
 }
 const center = computed(() => {
   const items = preview.value.items
