@@ -45,6 +45,7 @@ export type RingStyle = keyof typeof ringStyles
 export type Bar = { name: string; value: number; max: number; color: string; private?: boolean }
 export const maxTokenTilt = 180
 export type Piece = Point & {
+  identityId?: string
   aspect?: number
   // Empty: framed badge. "token": uncropped token. Otherwise an attachment URL.
   standee?: string
@@ -373,7 +374,7 @@ export function initialCatalog(): Catalog {
   return { maps, assets }
 }
 export const battle = (): Battle => ({ ids: [], current: '', round: 1, dice: '1d20', known: {} })
-export type TokenDefaults = Omit<Piece, 'id' | 'asset' | 'name' | 'x' | 'y' | 'score' | 'version' | 'effects'>
+export type TokenDefaults = Omit<Piece, 'id' | 'asset' | 'name' | 'x' | 'y' | 'score' | 'version' | 'effects' | 'identityId'>
 export type TokenPreset = Partial<TokenDefaults>
 export const tokenDefaults = (): TokenDefaults => ({
   standee: '',
