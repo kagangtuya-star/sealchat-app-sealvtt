@@ -4,8 +4,8 @@ import { groundHeight, type Terrain } from './terrain.ts'
 import { terrainMesh } from './terrainMesh.ts'
 
 export type Camera = Point & { z: number; yaw: number; pitch: number; walls: boolean; cutaway: boolean }
-export type View = { mode: 'top' | 'tilted' | 'isometric'; turn: number; pitch: number; walls: boolean; cutaway: boolean; backdrop: boolean }
-export const defaultView = (): View => ({ mode: 'top', turn: 0, pitch: 45, walls: true, cutaway: true, backdrop: true })
+export type View = { mode: 'top' | 'tilted' | 'isometric'; turn: number; pitch: number; walls: boolean; cutaway: boolean; backdrop: boolean; bubbles: boolean }
+export const defaultView = (): View => ({ mode: 'top', turn: 0, pitch: 45, walls: true, cutaway: true, backdrop: true, bubbles: true })
 export function viewAngles(view: View, flat = false) {
   return flat || view.mode === 'top' ? { yaw: 0, pitch: 90 } :
     { yaw: view.turn * 90 + (view.mode === 'isometric' ? 45 : 0), pitch: view.pitch }

@@ -89,6 +89,7 @@ onBeforeUnmount(() => toggle(false))
         <label>立体墙与门窗<input type="checkbox" :checked="view.walls" @change="change({ walls: !view.walls })" /></label>
         <label>前景遮挡淡化<input type="checkbox" :checked="view.cutaway" @change="change({ cutaway: !view.cutaway })" /></label>
       </template>
+      <label>角色对白气泡<input type="checkbox" :checked="view.bubbles" @change="change({ bubbles: !view.bubbles })" /></label>
       <div class="row backdrop">
         <label class="grow">显示桌外背景<input type="checkbox" :checked="view.backdrop" @change="change({ backdrop: !view.backdrop })" /></label>
         <button v-if="gm" title="编辑场景背景" aria-label="编辑场景背景" @click="editing = true"><Icon name="image" :size="17" /></button>
