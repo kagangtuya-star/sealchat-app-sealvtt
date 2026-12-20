@@ -2,6 +2,8 @@ import { clamp, maskSize, walls, type Board, type Collider, type Mark, type Poin
 import { visibleWallRuns } from './collision'
 import { visibleAt, type Camera, type Pose, type Projection } from './projection'
 import type { Overlay } from './render'
+import { wallProjector } from './terrainMesh'
+import { clipForeground, type Foreground } from './terrainRender'
 
 type Ctx = CanvasRenderingContext2D
 type Surface = { segment: Collider; code: string; open: boolean }
@@ -142,6 +144,7 @@ function liveSurfaces(s: State, marks: Mark[], { mask, edges }: Overlay['live'])
 
 type DoorMotion = { from: number; to: number; start: number }
 const doorMotion = new Map<string, DoorMotion>()
+const elevatedWalls = wallProjector<Surface>()
 let audience = ''
 function opening(m: DoorMotion, now: number) {
   const t = clamp((now - m.start) / 260, 0, 1)
@@ -149,7 +152,7 @@ function opening(m: DoorMotion, now: number) {
 }
 
 export function drawWalls(c: Ctx, s: State, marks: Mark[], cam: Camera, view: Projection, over: Overlay,
-  pieces: Pose[], width: number, height: number, invalidate: () => void) {
+  pieces: Pose[], width: number, height: number, invalidate: () => void, tops?: Foreground) {
   const sceneKey = `${s.board.id}:${s.uid}:${s.gm}:${s.preview}`
   if (sceneKey !== audience) {
     audience = sceneKey
@@ -161,9 +164,13 @@ export function drawWalls(c: Ctx, s: State, marks: Mark[], cam: Camera, view: Pr
     p.t.id === s.scene.battle.current) : []
   const visibleDoors = new Set<string>()
   const segments = []
-  for (const { segment, code, open } of liveSurfaces(s, marks, over.live)) {
+  const terrain = over.terrain ?? s.scene.terrain
+  const source = liveSurfaces(s, marks, over.live)
+  const runs: (Surface & { h?: number })[] = terrain?.data ? elevatedWalls(source, terrain, s.board) : source
+  for (const run of runs) {
+    const { segment, code, open, h: base = 0 } = run
     const [x, y, u, v] = segment
-    const a = view.project({ x, y }), b = view.project({ x: u, y: v })
+    const a = view.project({ x, y }, base), b = view.project({ x: u, y: v }, base)
     let h = wallHeight
     if (code === 'd') {
       const key = segment.join(',')
@@ -185,13 +192,24 @@ export function drawWalls(c: Ctx, s: State, marks: Mark[], cam: Camera, view: Pr
       const dist = a.y + k * dy - foot.y
       return Math.abs(a.x + k * dx - foot.x) < radius && dist >= -radius * 0.3 && dist < h + radius
     })
-    segments.push({ a, b, h: faded ? h * 0.22 : h, code, faded, depth: a.y + b.y })
+    segments.push({ a, b, h: faded ? h * 0.22 : h, code, faded, base, depth: (a.y + b.y) / 2 + base * view.lift * cam.z })
   }
   for (const key of doorMotion.keys()) if (!visibleDoors.has(key)) doorMotion.delete(key)
   c.save()
   c.lineCap = 'round'
   const rim = clamp(unit * 0.11, 1.3, 9) * view.rise
-  for (const { a, b, h, code, faded } of segments.sort((a, b) => a.depth - b.depth)) {
+  for (const { a, b, h, code, faded, base, depth } of segments.sort((a, b) => a.depth - b.depth)) {
+    if (tops) {
+      c.save()
+      // Keep subtractive terrain clips local to the wall run, not the entire viewport.
+      const pad = Math.ceil(rim + 2)
+      c.beginPath()
+      c.rect(Math.min(a.x, b.x) - pad, Math.min(a.y, b.y) - h - pad,
+        Math.abs(a.x - b.x) + 2 * pad, Math.abs(a.y - b.y) + h + 2 * pad)
+      c.clip()
+      clipForeground(c, tops, depth, base, Math.min(a.x, b.x) - rim, Math.max(a.x, b.x) + rim,
+        Math.min(a.y, b.y) - h - rim, Math.max(a.y, b.y) + rim)
+    }
     const door = code === 'd', glass = code === 'g' || code === 's'
     const top = door ? '#f5c57d' : glass ? '#9cd5df' : '#b3bbac'
     c.globalAlpha = view.rise * (faded ? 0.36 : 1)
@@ -219,6 +237,7 @@ export function drawWalls(c: Ctx, s: State, marks: Mark[], cam: Camera, view: Pr
       stroke(h, '#1b2728', rim + 1.5)
     }
     stroke(h, top, h > 2 ? rim : 1)
+    if (tops) c.restore()
   }
   c.restore()
 }

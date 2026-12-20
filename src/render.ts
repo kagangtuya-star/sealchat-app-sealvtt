@@ -11,6 +11,9 @@ import { doorMidpoint } from './collision'
 import { image, url } from './assets'
 import { projection, raisedPoint, visibleAt, type Camera, type Pose, type Projection } from './projection'
 import { drawBase, drawPlinth, drawTether, drawWalls } from './diorama'
+import { absoluteRoute, groundHeight, terrainGrid, type Terrain } from './terrain'
+import { terrainMesh, wallGround } from './terrainMesh'
+import { clipForeground, drawTerrain, drawTerrainGuide, type Foreground, type TerrainTool } from './terrainRender'
 import icons from './icons.json'
 import {
   clamp,
@@ -33,11 +36,26 @@ import {
 } from './model'
 
 export type Layer = 'play' | 'wall' | 'light' | 'fog'
+export function terrainColors(board: State['board'], t: Terrain, invalidate: () => void) {
+  const bg = image(url(board), invalidate)
+  if (!bg) throw new Error('地图尚未载入')
+  const sample = document.createElement('canvas')
+  sample.width = t.cols
+  sample.height = t.rows
+  const c = sample.getContext('2d')!
+  c.imageSmoothingQuality = 'high'
+  c.drawImage(bg, -t.x / t.size, -t.y / t.size, board.width / t.size, board.height / t.size)
+  try { return c.getImageData(0, 0, t.cols, t.rows).data }
+  catch { throw new Error('当前地图不允许读取像素，请使用笔刷或矩形') }
+}
 export const layerOf = (tool: string): Layer =>
   tool === 'wall' || tool === 'light' || tool === 'fog' ? tool : 'play'
 export type { Camera } from './projection'
 type Ctx = CanvasRenderingContext2D
 export type Overlay = {
+  terrain?: Terrain
+  terrainEdit?: boolean
+  terrainHover?: number
   layer?: Layer
   selected: string[]
   layerIds: string[]
@@ -326,10 +344,10 @@ export function effectiveMarks(marks: Mark[], over: Overlay) {
   return [...items.values()]
 }
 function drawFrame(c: Ctx, m: Mark, z: number, selected: boolean, grid: Grid, view: Projection,
-  width: number, height: number, pieces: Pose[]) {
+  width: number, height: number, pieces: Pose[], terrain?: Terrain) {
   const { center, handles } = markFrame(m, z)
   const dy = volumeOffset(m, view, grid.size * z)
-  const points = handles.map(p => view.project(p))
+  const points = handles.map(p => view.project(p, groundHeight(terrain, p)))
   c.save()
   c.translate(0, dy)
   if (selected) {
@@ -356,11 +374,11 @@ function drawFrame(c: Ctx, m: Mark, z: number, selected: boolean, grid: Grid, vi
   c.restore()
   let label = dimensions(m, grid)
   if (isVolume(m, view)) {
-    const within = volumeTest(m, grid)
+    const within = volumeTest({ ...m, elevation: (m.elevation || 0) + groundHeight(terrain, m.points[0]) / grid.size }, grid)
     let count = 0
     c.save()
     c.beginPath()
-    for (const { t, foot, radius } of pieces) if (within(t)) {
+    for (const { t, foot, radius, base } of pieces) if (within({ ...t, elevation: (t.elevation || 0) + base / grid.size })) {
       count++
       const r = radius + 7
       c.moveTo(foot.x + r, foot.y)
@@ -381,7 +399,7 @@ function drawFrame(c: Ctx, m: Mark, z: number, selected: boolean, grid: Grid, vi
     const ys = points.map(p => p.y + dy)
     if (isVolume(m, view) && m.kind === 'circle') {
       const r = distance(m.points[0], m.points[1]) * z
-      const y = view.project(center).y + dy
+      const y = view.project(center, groundHeight(terrain, center)).y + dy
       ys.push(y - r, y + r)
     }
     const bottom = Math.max(...ys), top = Math.min(...ys)
@@ -464,7 +482,8 @@ export function interactiveDoors(s: State, layer: Layer, live?: Overlay['live'])
   return mask ? doors.filter(d => visibleAt(s.board, mask, live?.edges, d.center)) : doors
 }
 function doorPoint(s: State, door: DoorView, view: Projection, cam: Camera) {
-  return view.project(door.center, cam.walls && !door.open ? s.scene.grid.size * 0.42 : 0)
+  return view.project(door.center, wallGround(s.scene.terrain, door.center) +
+    (cam.walls && !door.open ? s.scene.grid.size * 0.42 : 0))
 }
 export function doorAt(s: State, layer: Layer, p: Point, cam: Camera, live?: Overlay['live']): DoorView | undefined {
   const view = projection(cam)
@@ -895,6 +914,10 @@ function buildFog(mask: string, edges: string, cols: number, gm: boolean) {
   return { mask, edges, cols, gm, layer, memory }
 }
 
+let floorBuffer: HTMLCanvasElement | undefined
+let tableBuffer: HTMLCanvasElement | undefined
+let tableCache: { state: State; key: string; x: number; y: number; whole: boolean; tops: Foreground } | undefined
+
 export function render(
   canvas: HTMLCanvasElement,
   s: State,
@@ -902,6 +925,7 @@ export function render(
   over: Overlay,
   pieces: Pose[],
   invalidate: () => void,
+  terrainTool?: TerrainTool,
 ) {
   const dpr = Math.min(2, devicePixelRatio || 1),
     w = canvas.clientWidth,
@@ -916,20 +940,13 @@ export function render(
   const scene = s.scene,
     grid = over.grid || scene.grid
   const view = projection(cam)
-  const screen = () => c.setTransform(dpr, 0, 0, dpr, 0, 0)
+  const terrain = over.terrain ?? scene.terrain
+  const raised = view.rise && terrain?.data ? terrain : undefined
+  const screen = (target = c) => target.setTransform(dpr, 0, 0, dpr, 0, 0)
   screen()
   c.clearRect(0, 0, w, h)
   if (view.rise) drawPlinth(c, s.board, view, grid.size * z)
-  c.save()
-  c.transform(...view.matrix)
-  c.fillStyle = '#27312e'
-  c.fillRect(0, 0, width, height)
   const bg = image(url(s.board), invalidate)
-  if (bg) c.drawImage(bg, 0, 0, width, height)
-  c.beginPath()
-  c.rect(0, 0, width, height)
-  c.clip()
-  gridLines(c, width, height, grid, z)
   const gm = s.gm && !s.preview
   const layer: Layer = gm ? over.layer || 'play' : 'play'
   const { step, cols } = maskSize(s.board)
@@ -937,7 +954,7 @@ export function render(
   const edges = (over.live.mask ? over.live.edges : s.edges) || ''
   if (mask && (!cachedFog || cachedFog.mask !== mask || cachedFog.edges !== edges ||
       cachedFog.cols !== cols || cachedFog.gm !== gm)) cachedFog = buildFog(mask, edges, cols, gm)
-  function shade() {
+  function shade(c: Ctx) {
     if (!s.mask || !cachedFog) return
     const { layer } = cachedFog
     c.save()
@@ -947,45 +964,7 @@ export function render(
     c.restore()
   }
   const marks = effectiveMarks(scene.marks, over)
-  // Always render active light glows as composite scene lighting, decoupled from light handles.
-  if (gm) {
-    c.save()
-    for (const m of marks) {
-      if (m.kind !== 'light' || m.open) continue
-      const [a, b = a] = m.points
-      const r = distance(a, b)
-      if (!r) continue
-      c.globalAlpha = m.opacity ?? 1
-      drawGlow(c, a, r, m.color, m.beam)
-    }
-    c.restore()
-    shade()
-  } else if (scene.glows?.length) {
-    c.save()
-    for (const light of scene.glows) {
-      c.globalAlpha = light.opacity
-      drawGlow(c, light, light.radius, light.color, light.beam)
-    }
-    c.restore()
-  }
-  for (const m of marks) {
-    if (m.id === over.editing?.id || privileged(m)) continue
-    if (isVolume(m, view)) {
-      c.save()
-      screen()
-      drawVolume(c, m, z, view, grid)
-      c.restore()
-    } else drawMark(c, m, z, undefined, view.rise ? dpr : undefined)
-  }
   const assets = new Map(s.catalog.assets.map((a) => [a.id, a]))
-  c.save()
-  screen()
-  for (const m of marks) if (m.template && m.text) {
-    const p = view.project(markFrame(m, z).center)
-    p.y += volumeOffset(m, view, grid.size * z)
-    caption(c, p, m.text, 1, m.color)
-  }
-  c.restore()
   const focus: Pose[] = []
   const selected = new Set(over.selected)
   const priority = (p: Pose) => selected.has(p.t.id) ? 3 : p.t.id === over.hover ? 2 :
@@ -994,7 +973,6 @@ export function render(
   const paint = (p: Pose) => {
     const { t, body, radius, height: half } = p
     if (body.x + radius < -300 || body.x - radius > w + 300 || body.y + half < -250 || body.y - half > h + 60) return
-    // Only previously painted figures can be occluded, including a cycled stack at equal depth.
     const rank = view.rise && cam.cutaway ? priority(p) : 0
     const faded = rank < 3 && focus.some(f => priority(f) > rank && Math.abs(f.body.x - body.x) < (radius + f.radius) * 0.82 &&
       Math.abs(f.body.y - body.y) < (half + f.height) * 0.9)
@@ -1002,49 +980,193 @@ export function render(
     drawPiece(c, p, url(assets.get(t.asset)), grid, z, over, t.id === scene.battle.current, invalidate, view, faded)
     if (view.rise && !faded) shown.push(p)
   }
-  for (const p of pieces) {
-    pieceLight(c, p.t, grid)
-    if (!view.rise) {
-      c.save()
-      screen()
-      paint(p)
-      c.restore()
-    }
-  }
-  // Under the fog of war, so unexplored cells stay uniformly dark.
   const shadeWeather = weatherTint(over.weather || scene.weather, invalidate)
-  if (shadeWeather.alpha > 0.002) {
-    const [r, g, b] = shadeWeather.color.map(Math.round)
+  function ground(elevation: number, c: Ctx, view: Projection) {
     c.save()
-    c.globalCompositeOperation = 0.299 * r + 0.587 * g + 0.114 * b < 115 ? 'multiply' : 'soft-light'
-    c.globalAlpha = Math.min(1, shadeWeather.alpha * 1.6)
-    c.fillStyle = `rgb(${r},${g},${b})`
-    c.fillRect(0, 0, width, height)
-    c.restore()
-  }
-  if (!gm && s.mask && cachedFog) {
-    // Keep the remembered map, not glow, bars or drawings from adjacent cells.
-    c.save()
-    c.scale(step / 3, step / 3)
-    c.clip(cachedFog.memory)
-    c.scale(3 / step, 3 / step)
+    const offset = elevation * view.lift * z
+    c.translate(0, -offset)
+    c.transform(...view.matrix)
     c.fillStyle = '#27312e'
     c.fillRect(0, 0, width, height)
     if (bg) c.drawImage(bg, 0, 0, width, height)
-    c.fillStyle = '#070b11b0'
-    c.fillRect(0, 0, width, height)
-    c.restore()
-    shade()
-  }
-  if (view.rise) {
-    // Lift authorized figures out of the ground clip, including at the board edge.
-    c.restore()
-    if (cam.walls) drawWalls(c, s, marks, cam, view, over, pieces, w, h, invalidate)
-    for (const p of pieces) if (p.t.elevation) drawTether(c, p, view, over.selected.includes(p.t.id))
-    for (const p of pieces) paint(p)
-    drawNames(c, pieces, shown, over, grid, z, scene.battle.current, w, h)
+    c.beginPath()
+    c.rect(0, 0, width, height)
+    c.clip()
+    gridLines(c, width, height, grid, z)
+    // Always render active light glows as composite scene lighting, decoupled from light handles.
+    if (gm) {
+      c.save()
+      for (const m of marks) {
+        if (m.kind !== 'light' || m.open) continue
+        const [a, b = a] = m.points
+        const r = distance(a, b)
+        if (!r) continue
+        c.globalAlpha = m.opacity ?? 1
+        drawGlow(c, a, r, m.color, m.beam)
+      }
+      c.restore()
+      shade(c)
+    } else if (scene.glows?.length) {
+      c.save()
+      for (const light of scene.glows) {
+        c.globalAlpha = light.opacity
+        drawGlow(c, light, light.radius, light.color, light.beam)
+      }
+      c.restore()
+    }
+    for (const m of marks) {
+      if (m.id === over.editing?.id || privileged(m)) continue
+      if (isVolume(m, view)) {
+        c.save()
+        screen(c)
+        c.translate(0, -offset)
+        drawVolume(c, m, z, view, grid)
+        c.restore()
+      } else drawMark(c, m, z, undefined, view.rise ? dpr : undefined)
+    }
     c.save()
-    c.transform(...view.matrix)
+    screen(c)
+    c.translate(0, -offset)
+    for (const m of marks) if (m.template && m.text) {
+      const p = view.project(markFrame(m, z).center)
+      p.y += volumeOffset(m, view, grid.size * z)
+      caption(c, p, m.text, 1, m.color)
+    }
+    c.restore()
+    for (const p of pieces) {
+      pieceLight(c, p.t, grid)
+      if (!view.rise) {
+        c.save()
+        screen(c)
+        paint(p)
+        c.restore()
+      }
+    }
+    // Under the fog of war, so unexplored cells stay uniformly dark.
+    if (shadeWeather.alpha > 0.002) {
+      const [r, g, b] = shadeWeather.color.map(Math.round)
+      c.save()
+      c.globalCompositeOperation = 0.299 * r + 0.587 * g + 0.114 * b < 115 ? 'multiply' : 'soft-light'
+      c.globalAlpha = Math.min(1, shadeWeather.alpha * 1.6)
+      c.fillStyle = `rgb(${r},${g},${b})`
+      c.fillRect(0, 0, width, height)
+      c.restore()
+    }
+    if (!gm && s.mask && cachedFog) {
+      // Keep the remembered map, not glow, bars or drawings from adjacent cells.
+      c.save()
+      c.scale(step / 3, step / 3)
+      c.clip(cachedFog.memory)
+      c.scale(3 / step, 3 / step)
+      c.fillStyle = '#27312e'
+      c.fillRect(0, 0, width, height)
+      if (bg) c.drawImage(bg, 0, 0, width, height)
+      c.fillStyle = '#070b11b0'
+      c.fillRect(0, 0, width, height)
+      c.restore()
+      shade(c)
+    }
+    c.restore()
+  }
+  const mesh = raised && terrainMesh(raised, s.board)
+  const complex = mesh && mesh.sides.length > 350
+  const watched = raised && cam.cutaway && !over.terrainEdit ?
+    pieces.filter(priority).sort((a, b) => priority(b) - priority(a)) : []
+  function table(c: Ctx, view: Projection, w: number, h: number, refresh: () => void) {
+    // Composite lighting, grid and fog once before clipping to complex top paths.
+    // Leave room for terrain rising into view from below.
+    const pad = raised ? Math.ceil(15.5 * raised.size * view.lift * z * dpr) : 0
+    let floor: HTMLCanvasElement | undefined
+    const { width, height } = c.canvas
+    if (complex && width && height && width * (height + pad) <= 4_194_304) {
+      floor = floorBuffer ??= document.createElement('canvas')
+      if (floor.width !== width || floor.height < height + pad || width * floor.height > 4_194_304) {
+        floor.width = width
+        floor.height = height + pad
+      }
+      const ctx = floor.getContext('2d')!
+      screen(ctx)
+      ctx.clearRect(0, 0, floor.width / dpr, floor.height / dpr)
+      ground(0, ctx, view)
+    }
+    function paintFloor(level: number) {
+      if (!floor) return ground(level, c, view)
+      c.drawImage(floor, 0, -level * view.lift * z, floor.width / dpr, floor.height / dpr)
+    }
+    paintFloor(0)
+    const tops = raised && drawTerrain(c, raised, s.board, view, w, h, bg, refresh, paintFloor, watched, dpr,
+      !gm && mask ? p => visibleAt(s.board, mask, edges, p) : undefined)
+    if (view.rise && cam.walls) drawWalls(c, s, marks, cam, view, over, pieces, w, h, refresh, tops)
+    return tops
+  }
+  // The snapshot is immutable. Reuse a small overscan only while all transient
+  // layers are idle; in particular never reuse it during a live vision change.
+  const margin = 112
+  const bw = Math.ceil((w + margin * 2) * dpr), bh = Math.ceil((h + margin * 2) * dpr)
+  const reusable = complex && bg && bw * bh <= 3_145_728 && !watched.length && !over.terrain &&
+    !over.terrainEdit && !over.grid && !over.editing && marks === scene.marks && !over.live.mask &&
+    !over.live.moving.length && !Object.keys(over.drag).length && !Object.keys(over.committing).length
+  let tops: Foreground | undefined, dx = 0, dy = 0
+  if (reusable) {
+    const key = [bw, bh, dpr, z, cam.pitch, cam.yaw, cam.walls, gm, ...shadeWeather.color, shadeWeather.alpha].join(':')
+    const buffer = tableBuffer ??= document.createElement('canvas')
+    const cache = tableCache
+    if (cache && cache.state === s && cache.key === key && (cache.whole ||
+        (Math.abs(cam.x - cache.x + margin) <= margin && Math.abs(cam.y - cache.y + margin) <= margin))) {
+      tops = cache.tops
+      dx = cam.x - cache.x
+      dy = cam.y - cache.y
+    } else {
+      tableCache = undefined
+      if (buffer.width !== bw || buffer.height !== bh) { buffer.width = bw; buffer.height = bh }
+      const ctx = buffer.getContext('2d')!
+      screen(ctx)
+      ctx.clearRect(0, 0, bw / dpr, bh / dpr)
+      const bounds = view.bounds(s.board)
+      const peak = (mesh.tops.reduce((max, top) => Math.max(max, top.h), 0) + grid.size) * view.lift * z
+      const whole = bounds.w + 24 <= bw / dpr && bounds.h + peak + 24 <= bh / dpr
+      const x = cam.x + (whole ? (bw / dpr - bounds.w) / 2 - bounds.x : margin)
+      const y = cam.y + (whole ? (bh / dpr - bounds.h + peak) / 2 - bounds.y : margin)
+      const padded = projection({ ...cam, x, y })
+      let stable = true
+      tops = table(ctx, padded, bw / dpr, bh / dpr, () => {
+        stable = false
+        tableCache = undefined
+        invalidate()
+      })
+      if (stable && tops) tableCache = { state: s, key, x, y, whole, tops }
+      dx = cam.x - x
+      dy = cam.y - y
+    }
+    c.drawImage(buffer, dx, dy, bw / dpr, bh / dpr)
+  } else {
+    tableCache = undefined
+    tops = table(c, view, w, h, invalidate)
+  }
+  if (gm && over.terrainEdit) drawTerrainGuide(c, terrain ?? terrainGrid(s.board, grid), s.board, view,
+    w, h, terrainTool, over.terrainHover)
+  if (view.rise) {
+    for (const p of pieces) {
+      c.save()
+      if (tops && !(cam.cutaway && priority(p))) {
+        const r = p.radius * 2 + 20
+        c.translate(dx, dy)
+        clipForeground(c, tops, p.depth - dy, p.base, p.foot.x - r - dx, p.foot.x + r - dx,
+          p.body.y - r - dy, p.ground.y + r - dy, -dx, -dy)
+        screen()
+      }
+      if (p.t.elevation) drawTether(c, p, view, selected.has(p.t.id))
+      paint(p)
+      c.restore()
+    }
+    drawNames(c, pieces, shown, over, grid, z, scene.battle.current, w, h)
+  }
+  c.save()
+  c.transform(...view.matrix)
+  if (!view.rise) {
+    c.beginPath()
+    c.rect(0, 0, width, height)
+    c.clip()
   }
   // Authoring layers: only render editing overlays belonging to the active layer.
   if (gm && layer === 'fog') {
@@ -1088,6 +1210,9 @@ export function render(
   c.restore()
   if (over.destination) {
     c.save()
+    screen()
+    c.translate(0, -groundHeight(terrain, over.destination) * z * view.lift)
+    c.transform(...view.matrix)
     c.beginPath()
     c.setLineDash([4 / z, 3 / z])
     c.strokeStyle = over.blocked ? '#ff7373' : '#88f7dd'
@@ -1099,7 +1224,7 @@ export function render(
   if (over.measure.length) {
     c.save()
     screen()
-    const base = over.measure.map(p => view.project(p))
+    const base = over.measure.map(p => view.project(p, groundHeight(terrain, p)))
     const route = over.spatial ? base.map((p, i) =>
       raisedPoint(p, view, (over.measure[i].elevation || 0) * grid.size * z)) : base
     if (route.some((p, i) => p !== base[i])) {
@@ -1127,7 +1252,7 @@ export function render(
       c.fill()
     }
     const p = route[route.length - 1]
-    const label = over.spatial ? `斜距 ${spatialDistance(over.measure, grid).total} ${grid.unit}` : measure(over.measure, grid)
+    const label = over.spatial ? `斜距 ${spatialDistance(absoluteRoute(terrain, over.measure, grid), grid).total} ${grid.unit}` : measure(over.measure, grid)
     c.font = '500 12px system-ui'
     const pad = Math.min(w / 2, c.measureText(label).width / 2 + 12)
     tag(c, { x: clamp(p.x, pad, w - pad), y: clamp(p.y < 38 ? p.y + 24 : p.y - 24, 15, h - 15) }, label, 1, '#ffdc7b')
@@ -1147,6 +1272,12 @@ export function render(
   }
   for (const sig of [...over.live.signals, ...(over.local ? [over.local] : [])] as any[]) {
     if (sig.kind === 'focus' || sig.kind === 'thunder' || (sig.kind === 'cursor' && !over.cursors)) continue
+    c.save()
+    if (raised) {
+      screen()
+      c.translate(0, -groundHeight(raised, sig) * z * view.lift)
+      c.transform(...view.matrix)
+    }
     c.strokeStyle = `hsl(${(Array.from(String(sig.user)).reduce((n, ch) => n + ch.charCodeAt(0), 0) * 23) % 360},85%,68%)`
     c.beginPath()
     if (sig.points) path(c, sig.points)
@@ -1156,12 +1287,13 @@ export function render(
     if (view.rise) screen()
     c.lineWidth = view.rise ? 3 : 3 / z
     c.stroke()
+    c.restore()
   }
   c.restore()
   const active = over.editing || over.draft || marks.find(m => m.id === over.selectedMark)
   if (active && (active.id === over.selectedMark || active.template)) {
     c.save()
-    drawFrame(c, active, z, active.id === over.selectedMark, grid, view, w, h, pieces)
+    drawFrame(c, active, z, active.id === over.selectedMark, grid, view, w, h, pieces, terrain)
     c.restore()
   }
 }
