@@ -257,6 +257,7 @@ export const defaultBackdrop = (): Backdrop => ({
   far: 'Wood', near: '', nearOpacity: 0.6, dim: 0.55, parallax: 0.45, version: 0,
 })
 export type Scene = {
+  terrain?: import('./terrain.ts').Terrain
   backdrop?: Backdrop
   glows?: (Point & { radius: number; color: string; opacity: number; beam?: Mark['beam'] })[]
   doors?: DoorView[]
