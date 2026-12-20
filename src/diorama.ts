@@ -40,7 +40,7 @@ export function drawTether(c: Ctx, { ground, foot, shadow, t }: Pose, view: Proj
   c.globalAlpha = view.rise * (t.hidden ? 0.4 : selected ? 1 : 0.8)
   c.beginPath()
   c.ellipse(ground.x, ground.y, shadow, shadow * view.squash, 0, 0, 2 * Math.PI)
-  c.fillStyle = '#07100fb3'
+  c.fillStyle = '#07100f45'
   c.fill()
   c.strokeStyle = color
   c.lineWidth = selected ? 2 : 1
@@ -58,48 +58,95 @@ export function drawTether(c: Ctx, { ground, foot, shadow, t }: Pose, view: Proj
   c.restore()
 }
 
-export function drawBase(c: Ctx, pose: Pose, view: Projection, selected: boolean, active: boolean) {
+export function drawBase(c: Ctx, pose: Pose, view: Projection, selected: boolean, active: boolean, hover: boolean) {
   const { foot, radius: r, t } = pose
-  const ry = view.squash * r, edge = clamp(r * 0.16, 1.5, 7)
+  const ry = view.squash * r
   c.save()
   c.translate(foot.x, foot.y)
   c.globalAlpha *= view.rise
-  const disk = (dy: number, scale: number, color: string) => {
+  if (!view.lightBase) {
+    const edge = clamp(r * .14, 1.5, 6) * view.rise
+    const disk = (offset: number, scale: number, fill: string) => {
+      c.beginPath()
+      c.ellipse(0, offset, r * scale, ry * scale, 0, 0, Math.PI * 2)
+      c.fillStyle = fill
+      c.fill()
+    }
+    if (!t.elevation) disk(edge * 1.4, 1.06, '#060d1059')
+    disk(edge, 1, '#101719')
+    disk(edge * .55, 1, '#34413f')
+    disk(0, 1, active ? '#ffd064' : selected ? '#8fffe2' : t.color)
+    disk(0, .92, '#17201f')
+    disk(0, .82, '#35413e')
     c.beginPath()
-    c.ellipse(0, dy, r * scale, ry * scale, 0, 0, Math.PI * 2)
-    c.fillStyle = color
-    c.fill()
-  }
-  if (!t.elevation) disk(edge * 1.4, 1.12, '#060d1080')
-  disk(edge, 1, '#11191c')
-  disk(0, 1, active ? '#ffd064' : selected ? '#8fffe2' : t.color)
-  disk(0, 0.89, '#17201f')
-  disk(-edge * 0.3, 0.76, '#394643')
-  if (selected || t.angle < 360) {
-    const angle = Math.atan2(view.matrix[1] / view.squash, view.matrix[0]) + t.rotation * Math.PI / 180
-    c.save()
-    c.scale(1, view.squash)
-    c.rotate(angle)
-    c.beginPath()
-    c.moveTo(0, -r - 12)
-    c.lineTo(6, -r - 2)
-    c.lineTo(-6, -r - 2)
-    c.closePath()
-    c.strokeStyle = '#142722'
-    c.lineWidth = 2
+    c.ellipse(0, 0, r * .82, ry * .82, 0, Math.PI, 2 * Math.PI)
+    c.strokeStyle = '#ffffff38'
+    c.lineWidth = 1
     c.stroke()
-    c.fillStyle = '#acffe8'
+  } else if (!t.elevation) {
+    c.beginPath()
+    c.ellipse(0, 0, r * .85, ry * .85, 0, 0, Math.PI * 2)
+    c.fillStyle = '#07100f38'
     c.fill()
-    c.restore()
   }
-  if (active || selected || (t.ring && t.ring !== 'none')) {
-    c.strokeStyle = active ? '#ffe38c' : selected ? '#96ffe1' : t.color
-    c.lineWidth = active ? 2.5 : 1.5
+  if (active || selected || hover || (t.ring && t.ring !== 'none')) {
+    c.strokeStyle = active ? '#ffe38c' : selected ? '#96ffe1' : hover ? '#cbfff1' : t.color
+    c.lineWidth = active || selected ? 2 : 1
     if (t.ring === 'dotted' || t.ring === 'dashed') c.setLineDash(t.ring === 'dotted' ? [2, 3] : [7, 4])
     c.beginPath()
-    c.ellipse(0, 0, r + 3, ry + 3, 0, 0, Math.PI * 2)
+    c.ellipse(0, 0, r, ry, 0, 0, Math.PI * 2)
+    if (selected || active) {
+      c.fillStyle = active ? '#ffd0641a' : '#8fffe21a'
+      c.fill()
+    }
     c.stroke()
   }
+  c.restore()
+}
+
+// Project the bearing onto the footprint, keeping the tip legible at low pitch.
+export function drawFacing(c: Ctx, pose: Pose, view: Projection, selected: boolean, active: boolean, turning: boolean) {
+  const { heading, radius: r, t } = pose
+  const x = Math.sin(heading), y = -Math.cos(heading) * view.squash
+  const size = clamp(r * .22, 3, 7)
+  c.save()
+  c.globalAlpha *= view.rise * (selected || active || t.angle < 360 ? 1 : .7)
+  c.strokeStyle = '#10231f'
+  c.fillStyle = active ? '#ffe38c' : selected ? '#96ffe1' : '#ecfff9'
+  c.lineJoin = 'round'
+  if (selected || turning) {
+    const start = heading - Math.PI / 2
+    c.beginPath()
+    c.ellipse(0, 0, r, r * view.squash, 0, start - .44, start + .44)
+    c.lineWidth = 4
+    c.stroke()
+    c.save()
+    c.strokeStyle = c.fillStyle
+    c.lineWidth = 2
+    c.stroke()
+    c.restore()
+  }
+  if (turning) {
+    c.beginPath()
+    for (let i = 0; i < 24; i++) {
+      const a = heading - t.rotation * Math.PI / 180 + i * Math.PI / 12
+      const outer = r + (i % 6 ? 4 : 7)
+      c.moveTo(r * Math.sin(a), -r * view.squash * Math.cos(a))
+      c.lineTo(outer * Math.sin(a), -outer * view.squash * Math.cos(a))
+    }
+    c.lineWidth = 1.5
+    c.stroke()
+  }
+  c.translate(r * x, r * y)
+  c.rotate(Math.atan2(y, x))
+  c.beginPath()
+  c.moveTo(size, 0)
+  c.lineTo(-size * .6, size * .75)
+  c.lineTo(-size * .6, -size * .75)
+  c.closePath()
+  c.lineWidth = 1.5
+  c.stroke()
+  c.fill()
   c.restore()
 }
 
