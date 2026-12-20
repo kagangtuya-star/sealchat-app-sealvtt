@@ -23,6 +23,8 @@ import { absoluteRoute } from './terrain'
 import QuickEdit from './QuickEdit.vue'
 import TokenHud from './TokenHud.vue'
 import TurnMarker from './TurnMarker.vue'
+import TokenBubbles from './TokenBubbles.vue'
+import CharacterField from './CharacterField.vue'
 import ViewControl from './ViewControl.vue'
 import BoardBackdrop from './BoardBackdrop.vue'
 import PostureControl from './PostureControl.vue'
@@ -409,6 +411,8 @@ onBeforeUnmount(api.stop)
     </div>
     <template v-else>
       <TurnMarker v-if="activePose" :pose="activePose" :cam="cam" :over="over" />
+      <TokenBubbles v-if="view.bubbles && connected" :key="`${state.board.id}:${state.uid}:${gm}`"
+        :api="api" :poses="displayed" :cam="cam" :over="over" :width="available" :height="viewport.height" />
       <ViewControl :key="`${state.board.id}:${state.uid}:${gm}`" :view="view" :flat="flatTool" :change="setView" :raised="bars.bottom"
         :quick="touchControls && !menu && !panel && !deployment && !over.editing && available >= 300"
         :picked="!!selected.length" @fit="fit" @focus="closeUp"
@@ -837,6 +841,7 @@ onBeforeUnmount(api.stop)
           ><button title="关闭" @click="panel = ''"><Icon name="x" /></button>
         </div>
         <label>名称<input v-model="draft.name" maxlength="64" /></label>
+        <CharacterField v-if="gm" :key="draft.id" :api="api" :token="draft" @change="draft.identityId = $event" />
         <StandeeField :key="draft.id" :api="api" :value="draft.standee" :portrait="sourceAsset?.portrait"
           @change="draft.standee = $event" @busy="uploadingArt = $event" />
         <label>文字标签<input v-model="draft.label" maxlength="64" /></label>

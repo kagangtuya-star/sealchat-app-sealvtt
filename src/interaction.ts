@@ -120,6 +120,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     view.walls = data.walls !== false
     view.cutaway = data.cutaway !== false
     view.backdrop = data.backdrop !== false
+    view.bubbles = data.bubbles !== false
   } catch { /* Sandboxed embeds can keep preferences in memory. */ }
   const cam = reactive<Camera>({ x: 0, y: 0, z: 1, ...viewAngles(view), walls: view.walls, cutaway: view.cutaway })
   const chaseSpeed = ref(defaultChaseSpeed)
@@ -427,7 +428,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       dim,
       lit,
       lightColor,
-      ...(gm.value ? { sight, angle, shareVision: t.shareVision, modifier, hidden, locked } : {}),
+      ...(gm.value ? { sight, angle, shareVision: t.shareVision, modifier, hidden, locked, identityId: t.identityId } : {}),
     })
     if (res) panel.value = ''
   }

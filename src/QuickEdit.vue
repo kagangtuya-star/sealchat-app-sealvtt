@@ -4,6 +4,7 @@ import { clamp, effects, type Bar, type Effect, type Piece } from './model'
 import type { QuickMenu } from './interaction'
 import type { connection } from './connection'
 import Icon from './Icon.vue'
+import CharacterField from './CharacterField.vue'
 
 const props = defineProps<{
   menu: QuickMenu
@@ -157,6 +158,7 @@ onBeforeUnmount(() => {
         <input :data-field="key" :aria-label="label" :maxlength="key === 'mark' ? 16 : 64" :value="current(key)"
           :placeholder="mixed(key) ? '不同' : ''" @input="patch[key] = ($event.target as HTMLInputElement).value" />
       </label>
+      <CharacterField v-if="gm && !multi" :api="api" :token="first" @change="patch.identityId = $event" />
       <div class="numbers">
         <label v-for="[key, label, min, max] in numeric.slice(0, 4)" :key="key">{{ label }}
           <input type="number" :value="current(key)" :min="min" :max="max" step="any"
