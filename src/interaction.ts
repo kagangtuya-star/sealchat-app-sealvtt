@@ -121,8 +121,9 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     view.cutaway = data.cutaway !== false
     view.backdrop = data.backdrop !== false
     view.bubbles = data.bubbles !== false
+    view.lightBase = data.lightBase === true
   } catch { /* Sandboxed embeds can keep preferences in memory. */ }
-  const cam = reactive<Camera>({ x: 0, y: 0, z: 1, ...viewAngles(view), walls: view.walls, cutaway: view.cutaway })
+  const cam = reactive<Camera>({ x: 0, y: 0, z: 1, ...viewAngles(view), walls: view.walls, cutaway: view.cutaway, lightBase: view.lightBase })
   const chaseSpeed = ref(defaultChaseSpeed)
   const over = reactive<Overlay>({
     layer: 'play',
@@ -295,6 +296,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (view.mode !== 'top') lastRaised = view.mode
     cam.walls = view.walls
     cam.cutaway = view.cutaway
+    cam.lightBase = view.lightBase
     if ('mode' in patch || 'turn' in patch || 'pitch' in patch) orient(instant, anchor)
     try { localStorage.setItem('sealchat-vtt.view', JSON.stringify(view)) } catch { /* Session only. */ }
   }

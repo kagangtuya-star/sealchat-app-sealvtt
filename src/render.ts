@@ -10,7 +10,7 @@ import { beamWidth, isVolume, solidNames, spatialDistance, volumeOffset, volumeP
 import { doorMidpoint } from './collision'
 import { image, url } from './assets'
 import { projection, raisedPoint, visibleAt, type Camera, type Pose, type Projection } from './projection'
-import { drawBase, drawPlinth, drawTether, drawWalls } from './diorama'
+import { drawBase, drawFacing, drawPlinth, drawTether, drawWalls } from './diorama'
 import { absoluteRoute, groundHeight, terrainGrid, type Terrain } from './terrain'
 import { terrainMesh, wallGround } from './terrainMesh'
 import { clipForeground, drawTerrain, drawTerrainGuide, type Foreground, type TerrainTool } from './terrainRender'
@@ -424,7 +424,7 @@ export function pieceLayout(t: Piece, grid: Grid, z: number, active = false, pos
   const ringEdge = t.ring === 'double' ? 4 : t.ring && t.ring !== 'none' ? 2 : 0
   const edge = active ? (t.ring === 'double' ? 8 : 6) : ringEdge
   const barTop = Math.max(radius + edge + 3, (t.effects?.length ?? 0) >= 2 ? orbit + 13 : 0,
-    pose?.lift ? pose.lift + radius * 0.7 + 5 : 0,
+    pose?.lift ? pose.lift + pose.footprintY + 10 : 0,
     shape && pose ? pose.center.y - pose.body.y + extent + 6 : 0)
   const compact = barWidth < 54
   const barHeight = compact ? barWidth * 0.12 : 18
@@ -670,7 +670,7 @@ function drawPiece(c: Ctx, pose: Pose, src: string, grid: Grid, z: number, over:
   c.save()
   if (t.hidden) c.globalAlpha = 0.47
   if (faded) c.globalAlpha *= 0.32
-  if (view.rise) drawBase(c, pose, view, selected, active)
+  if (view.rise) drawBase(c, pose, view, selected, active, over.hover === t.id)
   c.translate(body.x, body.y)
   c.save()
   if (pose.lean) {
@@ -699,6 +699,12 @@ function drawPiece(c: Ctx, pose: Pose, src: string, grid: Grid, z: number, over:
   }
   c.restore()
   if (faded) { c.restore(); return }
+  if (view.rise) {
+    c.save()
+    c.translate(0, pose.lift)
+    drawFacing(c, pose, view, selected, active, over.posture?.[t.id]?.rotation !== undefined)
+    c.restore()
+  }
   c.save()
   c.translate(pose.center.x - body.x, pose.center.y - body.y)
   const statuses = t.effects || []

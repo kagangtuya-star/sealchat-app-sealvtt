@@ -87,6 +87,7 @@ onBeforeUnmount(() => toggle(false))
           <output>{{ view.pitch }}°</output>
         </label>
         <label>立体墙与门窗<input type="checkbox" :checked="view.walls" @change="change({ walls: !view.walls })" /></label>
+        <label>轻量底座<input type="checkbox" :checked="view.lightBase" @change="change({ lightBase: !view.lightBase })" /></label>
         <label>前景遮挡淡化<input type="checkbox" :checked="view.cutaway" @change="change({ cutaway: !view.cutaway })" /></label>
       </template>
       <label>角色对白气泡<input type="checkbox" :checked="view.bubbles" @change="change({ bubbles: !view.bubbles })" /></label>
