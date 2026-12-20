@@ -57,7 +57,8 @@ apps/sealchat-vtt/
 ## Permissions, Sync & Technical Boundaries
 
 ### Declared Capabilities (`manifest.json`)
-- **Frontend**: `context.read`, `members.read`, `attachments.upload`, `events.subscribe`, `backend.call`
+- **Frontend**: `context.read`, `members.read`, `characters.read`, `theater.dialogue.subscribe`, `attachments.upload`, `events.subscribe`, `backend.call`
+- **Dialogue**: A GM can assign one channel identity per token in the inspector or single-token quick edit. Requires `characters.listRoster()` and `theater.dialogue.subscribeMany()`. Bindings are unique per scene and excluded from copies. Dialogue stays in local queues; each viewer can toggle bubbles in the compass menu.
 - **Backend**: `realtime`, `permissions.read`, `storage.read`, `storage.write`, `events.publish`
 
 ### Server-Authoritative Access Control
@@ -110,6 +111,9 @@ node apps/sealchat-vtt/dev/terrain.bench.mjs
 
 # Run Node multi-client integration suite (hidden drags, stale gestures, 12-client concurrency, restart recovery)
 node apps/sealchat-vtt/dev/integration.mjs $cli
+
+# Dev Host chat with simulated active identities for Alice and Bob
+node apps/sealchat-vtt/dev/dialogue.mjs $cli 5196
 
 # Run realtime frame throughput & latency benchmark (trailing arg = seconds, default 30)
 node apps/sealchat-vtt/dev/realtime.mjs $cli 1800

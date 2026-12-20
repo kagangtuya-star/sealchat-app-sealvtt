@@ -57,7 +57,8 @@ apps/sealchat-vtt/
 ## 权限、同步与技术边界
 
 ### 声明能力（`manifest.json`）
-- **前端**：`context.read`、`members.read`、`attachments.upload`、`events.subscribe`、`backend.call`
+- **前端**：`context.read`、`members.read`、`characters.read`、`theater.dialogue.subscribe`、`attachments.upload`、`events.subscribe`、`backend.call`
+- **对白**：GM 在棋子属性或单选快速编辑中绑定频道角色，同一场景每个角色只绑定一枚棋子。需要支持 `characters.listRoster()` 和 `theater.dialogue.subscribeMany()` 的宿主。绑定随场景保存，复制棋子不继承；正文只在本机排队。罗盘内的「角色对白气泡」开关只影响本机。
 - **后端**：`realtime`、`permissions.read`、`storage.read`、`storage.write`、`events.publish`
 
 ### 服务端权威鉴权
@@ -110,6 +111,9 @@ node apps/sealchat-vtt/dev/terrain.bench.mjs
 
 # Node 多客户端集成测试（含隐藏拖动、防旧手势、12 人同时拖动与重启恢复）
 node apps/sealchat-vtt/dev/integration.mjs $cli
+
+# 对白联调：为 Dev Host 发言附加模拟角色。Alice 绑定伊芙或罗安，分别由 Alice 或 Bob 发言。
+node apps/sealchat-vtt/dev/dialogue.mjs $cli 5196
 
 # 实时同步与延迟基准测试（末尾参数为秒数，默认 30；示例为 1800 秒）
 node apps/sealchat-vtt/dev/realtime.mjs $cli 1800
