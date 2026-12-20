@@ -3,16 +3,16 @@ import type { Overlay } from './render'
 import { groundHeight, type Terrain } from './terrain.ts'
 import { terrainMesh } from './terrainMesh.ts'
 
-export type Camera = Point & { z: number; yaw: number; pitch: number; walls: boolean; cutaway: boolean }
-export type View = { mode: 'top' | 'tilted' | 'isometric'; turn: number; pitch: number; walls: boolean; cutaway: boolean; backdrop: boolean; bubbles: boolean }
-export const defaultView = (): View => ({ mode: 'top', turn: 0, pitch: 45, walls: true, cutaway: true, backdrop: true, bubbles: true })
+export type Camera = Point & { z: number; yaw: number; pitch: number; walls: boolean; cutaway: boolean; lightBase?: boolean }
+export type View = { mode: 'top' | 'tilted' | 'isometric'; turn: number; pitch: number; walls: boolean; cutaway: boolean; backdrop: boolean; bubbles: boolean; lightBase: boolean }
+export const defaultView = (): View => ({ mode: 'top', turn: 0, pitch: 45, walls: true, cutaway: true, backdrop: true, bubbles: true, lightBase: false })
 export function viewAngles(view: View, flat = false) {
   return flat || view.mode === 'top' ? { yaw: 0, pitch: 90 } :
     { yaw: view.turn * 90 + (view.mode === 'isometric' ? 45 : 0), pitch: view.pitch }
 }
 
 // World pixels -> CSS pixels. DPR belongs only to the canvas backing store.
-export function projection({ x, y, z, yaw, pitch }: Camera) {
+export function projection({ x, y, z, yaw, pitch, lightBase = false }: Camera) {
   const rad = Math.PI / 180
   const cos = Math.cos(yaw * rad), sin = Math.sin(yaw * rad)
   const squash = Math.sin(pitch * rad)
@@ -33,7 +33,7 @@ export function projection({ x, y, z, yaw, pitch }: Camera) {
     const h = Math.abs(b) * width + Math.abs(d) * height
     return { x: mid.x - w / 2, y: mid.y - h / 2, w, h }
   }
-  return { matrix, rise, squash, lift, project, unproject, bounds, z }
+  return { matrix, rise, squash, lift, project, unproject, bounds, z, lightBase }
 }
 export type Projection = ReturnType<typeof projection>
 
@@ -87,13 +87,14 @@ export function pieceAnchor(p: Point, radius: number, standee: boolean, view: Pr
   return { ground, foot, body: { x: foot.x, y: foot.y - lift }, height, lift }
 }
 
-// Project a two-sided card: its horizontal axis follows the base, while
-// its top tips along the facing axis. Keep a narrow edge pickable side-on.
-function lean(tilt: number, heading: number, view: Projection) {
+// A two-sided miniature pivots at the foot. Limit foreshortening near edge-on.
+export function pieceTransform(tilt: number, heading: number, view: Projection) {
+  if (!view.rise || (!tilt && !(heading % (2 * Math.PI)))) return
   const angle = tilt * Math.PI / 180
-  const bearing = heading * Math.PI / 180
-  const sin = Math.sin(bearing), cos = Math.cos(bearing), depth = Math.sin(angle)
-  let a = cos, b = sin * view.squash
+  const depth = Math.sin(angle)
+  const sin = Math.sin(heading), cos = Math.cos(heading)
+  let a = (cos < 0 ? -1 : 1) * Math.max(.34, Math.abs(cos))
+  let b = sin * view.squash
   let c = depth * sin, d = Math.cos(angle) - depth * cos * view.squash
   const det = a * d - b * c
   if (Math.abs(det) < .12) {
@@ -133,10 +134,11 @@ export function poses(s: State, over: Overlay, grid: Grid, cam: Camera, view = p
     const shadow = t.elevation ? Math.max(3, radius / Math.sqrt(1 + Math.abs(t.elevation) * 0.45)) : radius
     const base = groundHeight(over.terrain ?? s.scene.terrain, t)
     const anchor = pieceAnchor(t, radius, !!t.standee, view, elevationPx, base)
-    const heading = cam.yaw + (t.rotation || 0)
-    const transform = view.rise && (t.tilt || heading % 360) ? lean(t.tilt || 0, heading, view) : undefined
+    const heading = (cam.yaw + (t.rotation || 0)) * Math.PI / 180
+    const transform = pieceTransform(t.tilt || 0, heading, view)
     const center = transform ? { x: anchor.foot.x - transform.c * anchor.lift, y: anchor.foot.y - transform.d * anchor.lift } : anchor.body
-    result.push({ t, radius, shadow, lean: transform, center, base, depth: view.project(t).y, ...anchor })
+    result.push({ t, radius, shadow, heading, footprintY: radius * view.squash,
+      lean: transform, center, base, depth: view.project(t).y, ...anchor })
   }
   return result.sort((a, b) => a.t.layer - b.t.layer || (view.rise ?
     a.depth - b.depth || (a.t.elevation || 0) - (b.t.elevation || 0) : 0))
