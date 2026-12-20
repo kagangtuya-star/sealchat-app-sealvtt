@@ -131,7 +131,8 @@ async function store(doc: Doc<Stored>, scene: Scene) {
 
 type Lease = { user: string; until: number; gesture?: string; pose?: Point; validPose?: Point; revision?: number; at?: number }
 type Change = { id: string; before?: Piece | Mark; after?: Piece | Mark; path?: Point[]; removedAt?: number }
-type History = { changes: Change[]; key: 'marks' | 'pieces' }
+type ObjectHistory = { changes: Change[]; key: 'marks' | 'pieces' }
+type History = ObjectHistory | { key: 'terrain'; before: Scene['terrain']; after: Scene['terrain'] }
 type Snapshot = {
   revision: number
   scene: Scene
@@ -151,7 +152,10 @@ function diff(old: Scene, next: Scene) {
     const index = new Map(a.map((t) => [t.id, t.version]))
     return { ids: b.map((t) => t.id), changed: b.filter((t) => index.get(t.id) !== t.version) }
   }
-  return { ...next, memory: '', pieces: delta(old.pieces, next.pieces), marks: delta(old.marks, next.marks) }
+  const sameTerrain = !!old.terrain && !!next.terrain && old.terrain.version === next.terrain.version &&
+    old.terrain.data === next.terrain.data
+  return { ...next, ...(sameTerrain ? { terrain: undefined, sameTerrain: true } : {}),
+    memory: '', pieces: delta(old.pieces, next.pieces), marks: delta(old.marks, next.marks) }
 }
 const rooms = new Map<string, Room>()
 const activeBoards = new Map<string, { board: Board; revision: number }>()
@@ -167,7 +171,7 @@ function roomFor(key: string) {
   for (const [k, v] of r.leases) if (v.until <= now) r.leases.delete(k)
   return r
 }
-function changes(old: Scene, scene: Scene, key: History['key'], paths: Map<string, Point[]>): History {
+function changes(old: Scene, scene: Scene, key: ObjectHistory['key'], paths: Map<string, Point[]>): History {
   const before = new Map<string, Mark | Piece>(),
     after = new Map<string, Mark | Piece>()
   for (const p of old[key]) before.set(p.id, p)
@@ -193,6 +197,18 @@ function restore(
   view: ReturnType<typeof sight>,
 ) {
   requireThat(h, 'REVISION_CONFLICT', '暂无可撤销的编辑')
+  if (h.key === 'terrain') {
+    allow(gm)
+    const expected = undo ? h.after : h.before
+    const replacement = undo ? h.before : h.after
+    const current = scene.terrain
+    const content = (t: Scene['terrain']) => t?.data ? JSON.stringify({ ...t, version: 0 }) : ''
+    fresh(content(current) === content(expected))
+    // Keep the revision even when undoing the first stroke, so stale edits cannot replay.
+    scene.terrain = { ...(replacement ?? { ...h.after!, data: '', material: 'map', color: '#887868', patternScale: 100 }),
+      version: (current?.version ?? 0) + 1 }
+    return
+  }
   const list: (Piece | Mark)[] = scene[h.key]
   const colliders = view.geometry.colliders
   for (const c of h.changes) {
@@ -614,7 +630,10 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   const paths = new Map<string, Point[]>()
   let id: string | string[] | undefined
   if (undo || op === 'redo') restore(scene, from[from.length - 1], undo, gm, board, busy, snapshot.projected.view)
-  else id = edit(scene, board, catalog, gm, input, busy, paths, snapshot.projected.view) ?? undefined
+  else {
+    const result = edit(scene, board, catalog, gm, input, busy, paths, snapshot.projected.view)
+    if (typeof result === 'string' || Array.isArray(result)) id = result
+  }
   requireThat(scene.pieces.length <= 150, 'SCENE_FULL', '场景对象过多')
   const projected = explore(scene, board, true, snapshot.projected)
   if (board.importKey && legacyScene(doc, board.id) && old.marks.some(geometry) && !(await db.get(`seed:${board.id}`))) {
@@ -624,8 +643,9 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
   room.previous = snapshot
   room.current = { revision, scene, projected }
   if (undo || op === 'redo') (undo ? history.redo : history.undo).push(from.pop()!)
-  else if (['spawn', 'batch', 'draw', 'walls', 'batchMarks', 'repairWalls'].includes(op)) {
-    const delta = changes(old, scene, op === 'spawn' || op === 'batch' ? 'pieces' : 'marks', paths)
+  else if (['spawn', 'batch', 'draw', 'walls', 'batchMarks', 'repairWalls', 'terrain'].includes(op)) {
+    const delta: History = op === 'terrain' ? { key: 'terrain', before: old.terrain, after: scene.terrain }
+      : changes(old, scene, op === 'spawn' || op === 'batch' ? 'pieces' : 'marks', paths)
     history.undo.push(delta)
     if (history.undo.length > 32) history.undo.shift()
     history.redo = []

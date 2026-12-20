@@ -27,6 +27,7 @@ import {
   type Weather,
 } from '../src/model.ts'
 import { sight } from './sight.ts'
+import { decodeHeights, encodeHeights, materials, terrainBudget, terrainGrid } from '../src/terrain.ts'
 import { maxGeometry } from '../src/geometry.ts'
 import { detectGaps, repairedMarks } from '../src/wallRepair.ts'
 import { groupDelta, inLayer, joinedWalls, transformedPoints, type LayerChange } from '../src/layerSelection.ts'
@@ -544,6 +545,19 @@ export function edit(
   }
   allow(gm)
   if (op === 'battle') manageBattle(scene, input)
+  else if (op === 'terrain') {
+    const prior = scene.terrain ?? terrainGrid(board, scene.grid)
+    const t = input.terrain
+    requireThat(t && typeof t.data === 'string' && t.data.length > 0 && t.data.length <= terrainBudget)
+    fresh(t.version === prior.version && t.size === prior.size && t.x === prior.x && t.y === prior.y &&
+      t.cols === prior.cols && t.rows === prior.rows)
+    const cells = decodeHeights(t.data, prior.cols * prior.rows)
+    requireThat(cells && Object.keys(materials).includes(t.material))
+    const scale = t.patternScale === undefined ? prior.patternScale ?? 100 : t.patternScale
+    requireThat(Number.isInteger(scale) && scale >= 50 && scale <= 200)
+    scene.terrain = { ...prior, data: encodeHeights(cells), version: prior.version + 1,
+      material: t.material, color: color(t.color), patternScale: scale }
+  }
   else if (op === 'backdrop') {
     const bg = input.backdrop
     requireThat(bg && typeof bg === 'object')

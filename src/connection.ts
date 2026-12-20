@@ -228,8 +228,10 @@ export function connection() {
   }
   function applyDelta(prev: State, result: any) {
     const { delta, ...base } = result
+    const { sameTerrain, ...fields } = delta
     const scene = {
-      ...delta,
+      ...fields,
+      ...(sameTerrain ? { terrain: prev.scene.terrain } : {}),
       pieces: merge(prev.scene.pieces, delta.pieces),
       marks: merge(prev.scene.marks, delta.marks),
     }
