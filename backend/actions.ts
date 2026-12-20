@@ -2,6 +2,7 @@ import {
   battle,
   backdropMaterials,
   clamp,
+  maxTokenTilt,
   defaultMoveSpeed,
   distance,
   drawings,
@@ -192,6 +193,7 @@ export function changeAttributes(p: TokenDefaults, patch: any, gm: boolean) {
   if ('elevation' in patch) q.elevation = +num(patch.elevation, -100, 100).toFixed(2)
   if ('size' in patch) q.size = num(patch.size, 0.25, 20)
   if ('rotation' in patch) q.rotation = num(patch.rotation, -360, 360)
+  if ('tilt' in patch) q.tilt = num(patch.tilt, -maxTokenTilt, maxTokenTilt)
   if ('light' in patch) q.light = num(patch.light, 0, 100)
   if ('dim' in patch) q.dim = num(patch.dim, 0, 100)
   if ('lightColor' in patch) q.lightColor = color(patch.lightColor)

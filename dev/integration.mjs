@@ -620,14 +620,17 @@ try {
   assert.deepEqual(ack.change.delta.pieces.ids, publicBase.scene.pieces.map(p => p.id))
   assert.equal(ack.change.delta.pieces.ids.length, 99)
   const raised = await token(ackToken.id)
-  const flight = { items: [{ id: raised.id, version: raised.version, patch: { elevation: 2.5, standee: 'token' } }] }
+  const flight = { items: [{ id: raised.id, version: raised.version, patch: { elevation: 2.5, standee: 'token', tilt: -135 } }] }
   await assert.rejects(other('batch', flight), denied)
   await player('batch', flight)
   assert.equal((await token(raised.id)).elevation, 2.5)
+  assert.equal((await token(raised.id)).tilt, -135)
   await player('undo')
   assert.equal((await token(raised.id)).elevation ?? 0, 0)
+  assert.equal((await token(raised.id)).tilt ?? 0, 0)
   await player('redo')
   assert.equal((await token(raised.id)).standee, 'token')
+  assert.equal((await token(raised.id)).tilt, -135)
   await gm('lighting', { dynamic: true, dark: false })
   await Promise.all(players.map((c) => c('read')))
   const illuminated = performance.now()
