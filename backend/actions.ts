@@ -154,6 +154,11 @@ export function changePiece(p: Piece, patch: any, gm: boolean, board: Board) {
   const q = { ...p, ...changeAttributes(p, patch, gm), version: p.version + 1 }
   if ('x' in patch || 'y' in patch) Object.assign(q, point(patch, board))
   if ('name' in patch) q.name = text(patch.name)
+  if ('identityId' in patch) {
+    allow(gm)
+    q.identityId = text(patch.identityId, 100)
+    requireThat(q.identityId === patch.identityId)
+  }
   if ('effects' in patch) {
     const keys = Object.keys(effects)
     requireThat(Array.isArray(patch.effects) && patch.effects.length <= keys.length)
@@ -493,6 +498,7 @@ export function edit(
           x: clamp(p.x + scene.grid.size, 0, board.width),
           version: 1,
         }
+        delete copy.identityId
         if (!bypassWalls && colliders.length && pathBlocked(p, copy, colliders)) {
           copy.x = p.x
           copy.y = p.y

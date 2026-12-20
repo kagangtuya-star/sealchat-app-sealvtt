@@ -635,6 +635,9 @@ async function rpc(ctx: ChannelAppBackendContext, input: any) {
     if (typeof result === 'string' || Array.isArray(result)) id = result
   }
   requireThat(scene.pieces.length <= 150, 'SCENE_FULL', '场景对象过多')
+  // Undo can also restore a role that has since been assigned to another piece.
+  const roles = scene.pieces.map(p => p.identityId).filter(Boolean)
+  requireThat(new Set(roles).size === roles.length, 'INVALID_PARAMS', '频道角色已绑定其他棋子，请先解除原绑定')
   const projected = explore(scene, board, true, snapshot.projected)
   if (board.importKey && legacyScene(doc, board.id) && old.marks.some(geometry) && !(await db.get(`seed:${board.id}`))) {
     await storeSeed(board.id, { ...initialScene(board), marks: old.marks.filter(geometry), dark: old.dark })

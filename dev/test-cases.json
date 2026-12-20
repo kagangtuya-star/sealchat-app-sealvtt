@@ -16,6 +16,24 @@
       "expectErrorCode": "PERMISSION_DENIED"
     },
     {
+      "name": "player cannot assign dialogue", "client": "bob", "action": "backend.call", "method": "vtt",
+      "params": { "op": "batch", "board": "Dungeon", "items": [{ "id": "p1", "version": 1, "patch": { "identityId": "speaker" } }] },
+      "expectErrorCode": "PERMISSION_DENIED"
+    },
+    {
+      "name": "GM binds dialogue to one piece", "client": "alice", "action": "backend.call", "method": "vtt",
+      "params": { "op": "batch", "board": "Dungeon", "items": [{ "id": "p1", "version": 1, "patch": { "identityId": "speaker" } }] }
+    },
+    {
+      "name": "duplicate dialogue binding rejected", "client": "alice", "action": "backend.call", "method": "vtt",
+      "params": { "op": "batch", "board": "Dungeon", "items": [{ "id": "p2", "version": 1, "patch": { "identityId": "speaker" } }] },
+      "expectErrorCode": "INVALID_PARAMS"
+    },
+    {
+      "name": "player sees public binding", "client": "bob", "action": "backend.call", "method": "vtt",
+      "params": { "op": "read" }, "expectSubset": { "scene": { "pieces": [{}, { "id": "p1", "identityId": "speaker" }, {}, {}, {}] } }
+    },
+    {
       "name": "GM paints a two-cell-high plateau",
       "client": "alice", "action": "backend.call", "method": "vtt",
       "params": { "op": "terrain", "board": "Dungeon", "terrain": {
