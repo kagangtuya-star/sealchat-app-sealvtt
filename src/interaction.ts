@@ -3,14 +3,14 @@ import type { connection } from './connection'
 import type { Numbering, Placement } from './deployment'
 import { doorAt, effectiveMarks, hitDrawing, layerOf, pieceLayout, render, snap, type Overlay } from './render'
 import { snapCorner } from './gridGeometry'
-import { anchorAt, defaultView, fitZoom, pieceAnchor, poses, projection, viewAngles, type Camera, type View } from './projection'
+import { anchorAt, bodyOffset, defaultView, fitZoom, pieceAnchor, poses, projection, viewAngles, type Camera, type View } from './projection'
 import { corners, markHandle, transformMark } from './markGeometry'
 import { volumeOffset } from './spatial'
 import { appendWaypoint, pathBlocked, resolveMove, wallColliders, type Waypoint } from './collision'
 import { wallCapacity } from './geometry'
 import { groupDelta, inLayer, inside, inSelectionBox, joinedWalls, layerHit, transformedPoints, type LayerChange } from './layerSelection'
 import {
-  clamp, defaultChaseSpeed, defaultWeather, distance, hits, isText, privileged, fogs, walls, type Collider, type Mark, type Piece, type Point,
+  clamp, defaultChaseSpeed, defaultWeather, distance, hits, isText, maxTokenTilt, privileged, fogs, walls, type Collider, type Mark, type Piece, type Point,
 } from './model'
 import shortcuts from './legacy/shortcuts'
 
@@ -369,6 +369,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (t) {
       draft.value = copy(t)
       draft.value.elevation ??= 0
+      draft.value.tilt ??= 0
       panel.value = 'piece'
     }
   }
@@ -395,6 +396,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     const res = await patch(t, {
       standee: t.standee || '',
       elevation: t.elevation ?? 0,
+      tilt: t.tilt ?? 0,
       name,
       label,
       size,
@@ -524,27 +526,88 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     const battle = state.value?.scene.battle
     return battle?.ids.length ? displayed.value.find(p => p.t.id === battle.current) : undefined
   })
-  const heightTools = computed(() => cam.pitch < 90 && mode.value === 'select' && !panel.value && !menu.value?.form &&
+  const postureTools = computed(() => mode.value === 'select' && !panel.value && !menu.value?.form &&
     state.value?.canEdit && !state.value.preview && selected.value.length > 0 &&
     selected.value.every(t => (gm.value || !t.locked) && !over.committing[t.id] && !over.drag[t.id] &&
       displayed.value.some(p => p.t.id === t.id)))
-  // Build each batch after the preceding acknowledgement so rapid steps use the new versions.
-  let heightQueue = Promise.resolve()
-  function adjustHeight(value: number, relative = true) {
-    if (!heightTools.value || gesture || !Number.isFinite(value)) return
-    const ids = new Set(over.selected), current = generation
-    heightQueue = heightQueue.then(async () => {
-      if (generation !== current || !state.value) return
-      const targets = state.value.scene.pieces.filter(t => ids.has(t.id))
-      if (targets.length !== ids.size || targets.some(t => !gm.value && t.locked)) return
-      const items = targets.flatMap(t => {
-        const start = t.elevation || 0
-        const elevation = +clamp(relative ? start + value : value, -100, 100).toFixed(2)
-        return elevation === start ? [] : [{ id: t.id, version: t.version, patch: { elevation } }]
-      })
-      if (items.length) await update({ op: 'batch', items })
+  type Axis = 'rotation' | 'tilt' | 'elevation'
+  const axes = reactive<{ top: Axis; raised: Axis }>({ top: 'rotation', raised: 'elevation' })
+  const axis = computed(() => cam.pitch === 90 ? axes.top : axes.raised)
+  function pickAxis(field: Axis) {
+    axes[cam.pitch === 90 ? 'top' : 'raised'] = field
+  }
+  const postureDrag = ref(false)
+  const posturePieces = computed(() => selected.value.map(t => ({ ...t, ...over.posture?.[t.id] })))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let queue = Promise.resolve()
+  type Edit = { field: Axis; ids: string[]; value: number; relative: boolean; epoch: number }
+  let pending: Edit | undefined
+  const sent: Edit[] = []
+  function patches(edit: Edit, targets: Piece[]) {
+    const { field, relative, value } = edit
+    return targets.flatMap(t => {
+      const start = t[field] || 0, raw = relative ? start + value : value
+      const next = field === 'rotation' ? ((raw % 360) + 360) % 360 :
+        field === 'tilt' ? clamp(raw, -maxTokenTilt, maxTokenTilt) : +clamp(raw, -100, 100).toFixed(2)
+      return next === start ? [] : [{ id: t.id, version: t.version, patch: { [field]: next } }]
     })
-    return heightQueue
+  }
+  function previewPosture() {
+    const preview: NonNullable<Overlay['posture']> = {}
+    for (const edit of pending ? [...sent, pending] : sent) {
+      const pieces = state.value?.scene.pieces.filter(t => edit.ids.includes(t.id)) || []
+      for (const item of patches(edit, pieces.map(t => ({ ...t, ...preview[t.id] }))))
+        preview[item.id] = { ...preview[item.id], ...item.patch }
+    }
+    over.posture = preview
+  }
+  function finishPosture(cancelled = false) {
+    clearTimeout(timer)
+    postureDrag.value = false
+    const edit = pending
+    pending = undefined
+    if (!edit || cancelled) return previewPosture()
+    sent.push(edit)
+    // Resolve versions after the previous acknowledgement, not on every wheel tick.
+    queue = queue.then(async () => {
+      if (edit.epoch !== generation || !state.value) return
+      const targets = state.value.scene.pieces.filter(t => edit.ids.includes(t.id))
+      if (targets.length !== edit.ids.length || targets.some(t => !gm.value && t.locked)) return
+      const items = patches(edit, targets)
+      if (items.length) await update({ op: 'batch', items })
+    }).finally(() => {
+      const index = sent.indexOf(edit)
+      if (index >= 0) sent.splice(index, 1)
+      previewPosture()
+    })
+    return queue
+  }
+  function adjustPosture(field: Axis, value: number, relative = true, source: 'drag' | 'step' | 'now' = 'step') {
+    if (!postureTools.value || gesture || pointers.size || !Number.isFinite(value) || (postureDrag.value && source !== 'drag')) return
+    pickAxis(field)
+    if (pending && (pending.field !== field || source !== 'step' && !postureDrag.value || !relative || !pending.relative))
+      finishPosture()
+    if (pending) pending.value = source === 'drag' ? value : pending.value + value
+    else pending = { field, value, relative, ids: [...over.selected], epoch: generation }
+    postureDrag.value = source === 'drag'
+    previewPosture()
+    clearTimeout(timer)
+    if (source === 'now' || !relative) return finishPosture()
+    if (source === 'step') timer = setTimeout(() => finishPosture(), 150)
+  }
+  function adjustHeight(value: number, relative = true) {
+    if (cam.pitch < 90) return adjustPosture('elevation', value, relative, 'now')
+  }
+  watch(() => over.selected.join(','), () => { if (pending) finishPosture(postureDrag.value) }, { flush: 'sync' })
+  function resetPosture() {
+    sent.length = 0
+    finishPosture(true)
+  }
+  function wheel(e: WheelEvent) {
+    if (postureDrag.value) return
+    if (e.ctrlKey && postureTools.value && !gesture && !pointers.size) {
+      if (e.deltaY) adjustPosture(e.altKey ? 'tilt' : 'rotation', Math.sign(e.deltaY) * (e.altKey || e.shiftKey ? 5 : 15))
+    } else zoom(Math.exp(-e.deltaY * 0.0015), { x: e.clientX, y: e.clientY })
   }
   const overlaps = ref<string[]>([])
   let cycled = ''
@@ -570,9 +633,10 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       const dx = p.x - body.x, dy = p.y - body.y
       const { radius, barTop, barWidth, row, markY, labelY } = pieceLayout(t, grid.value, cam.z, state.value!.scene.battle.current === t.id, pose)
       const aspect = t.aspect || 1
+      const local = bodyOffset(p, pose)
       const bodyHit = t.standee && plane.value.rise
-        ? Math.abs(dx) <= radius + 2 && Math.abs(dy) <= height + 2
-        : Math.hypot(dx / Math.min(1,aspect), dy * Math.max(1,aspect)) <= radius + 2
+        ? Math.abs(local.x) <= radius + 2 && Math.abs(local.y) <= height + 2
+        : Math.hypot(local.x / Math.min(1,aspect), local.y * Math.max(1,aspect)) <= radius + 2
       const baseHit = plane.value.rise && (Math.hypot(dx, (p.y - foot.y) / plane.value.squash) <= radius + 2 ||
         (ground !== foot && Math.hypot(dx, (p.y - ground.y) / plane.value.squash) <= pose.shadow + 2))
       const bar = Math.floor((dy - barTop) / row)
@@ -591,7 +655,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       let best = 18, nearest: Piece | undefined
       for (let i = list.length - 1; i >= 0; i--) {
         const pose = list[i]
-        const d = Math.min(distance(p, pose.body), distance(p, pose.foot))
+        const d = Math.min(distance(p, pose.center), distance(p, pose.foot))
         if (d < best) {
           best = d
           nearest = pose.t
@@ -624,8 +688,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (!pose) return
     const { corner } = pieceLayout(pose.t, grid.value, cam.z, false, pose)
     const tolerance = touch ? Math.min(15, corner * .56) : 8
-    return corners.find(a => Math.abs(p.x - pose.body.x - a.x * corner) <= tolerance &&
-      Math.abs(p.y - pose.body.y - a.y * corner) <= tolerance)
+    return corners.find(a => Math.abs(p.x - pose.center.x - a.x * corner) <= tolerance &&
+      Math.abs(p.y - pose.center.y - a.y * corner) <= tolerance)
   }
   function drawingAt(p: Point, labelsOnly = false) {
     return [...marks.value].reverse().find(m => m.id && !m.id.startsWith('~') &&
@@ -815,7 +879,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     g.timer = window.setTimeout(() => sendDrag(g), 500)
   }
   function down(e: PointerEvent) {
-    if (!state.value) return
+    if (!state.value || postureDrag.value) return
+    if (pending) finishPosture()
     finishTurn()
     alt = e.altKey
     const editing = !!over.editing
@@ -1348,6 +1413,10 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     over.box = undefined
   }
   function key(e: KeyboardEvent) {
+    if (postureDrag.value) {
+      if (e.key === 'Escape') finishPosture(true)
+      return
+    }
     if (mode.value === 'repair' && e.key === 'Escape') return choose('wall')
     if (e.key === 'Alt') setAlt(true)
     if (
@@ -1379,7 +1448,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       return
     }
     if (!gesture && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !flatTool.value) {
-      if (heightTools.value && ['PageUp', 'PageDown', 'Home'].includes(e.key)) {
+      if (cam.pitch < 90 && postureTools.value && ['PageUp', 'PageDown', 'Home'].includes(e.key)) {
         e.preventDefault()
         const step = e.shiftKey ? 0.5 : 1
         void adjustHeight(e.key === 'Home' ? 0 : e.key === 'PageUp' ? step : -step, e.key !== 'Home')
@@ -1488,6 +1557,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (e.key === 'Alt') setAlt(false)
   }
   const blur = () => {
+    if (pending) finishPosture(postureDrag.value)
     space = false
     setAlt(false)
     if (pointers.size) {
@@ -1559,6 +1629,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (!connected) {
       cancel()
       generation++
+      resetPosture()
       commits.clear()
       over.committing = {}
     }
@@ -1569,6 +1640,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     ([board], [previous]) => {
       cancel()
       generation++
+      resetPosture()
       commits.clear()
       over.committing = {}
       cancelAnimationFrame(animation)
@@ -1601,6 +1673,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   onBeforeUnmount(() => {
     cancel()
     generation++
+    resetPosture()
     observer.disconnect()
     window.removeEventListener('keydown', key)
     window.removeEventListener('keyup', keyUp)
@@ -1618,7 +1691,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     view,
     displayed,
     activePose,
-    heightTools,
+    postureTools, posturePieces, postureDrag, axis, pickAxis, adjustPosture, finishPosture, wheel,
     adjustHeight,
     setView,
     flatTool,

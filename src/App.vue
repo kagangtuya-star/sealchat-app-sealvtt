@@ -24,8 +24,9 @@ import TokenHud from './TokenHud.vue'
 import TurnMarker from './TurnMarker.vue'
 import ViewControl from './ViewControl.vue'
 import BoardBackdrop from './BoardBackdrop.vue'
-import HeightControl from './HeightControl.vue'
-import type { Backdrop } from './model'
+import PostureControl from './PostureControl.vue'
+import PostureHandles from './PostureHandles.vue'
+import { maxTokenTilt, type Backdrop } from './model'
 import StandeeField from './StandeeField.vue'
 import WeatherStrip from './WeatherStrip.vue'
 import Notebook from './Notebook.vue'
@@ -43,8 +44,7 @@ const {
   view,
   displayed,
   activePose,
-  heightTools,
-  adjustHeight,
+  postureTools, posturePieces, postureDrag, axis, pickAxis, adjustPosture, finishPosture, wheel,
   setView,
   flatTool,
   overlaps,
@@ -393,7 +393,7 @@ onBeforeUnmount(api.stop)
       @pointerup="up"
       @pointercancel="cancelPointer"
       @dblclick="dbl"
-      @wheel.prevent="zoom(Math.exp(-$event.deltaY * 0.0015), { x: $event.clientX, y: $event.clientY })"
+      @wheel.prevent="wheel"
       @dragover.prevent="dragOver"
       @dragleave="deployment?.hover && (deployment = undefined)"
       @drop.prevent="drop"
@@ -409,8 +409,15 @@ onBeforeUnmount(api.stop)
         :quick="touchControls && !menu && !panel && !deployment && !over.editing && available >= 300"
         :picked="!!selected.length" @fit="fit" @focus="closeUp"
         :api="api" :gm="gm && state.canEdit" :saved="scene.backdrop" @preview="backdropPreview = $event" />
-      <HeightControl v-if="heightTools && !(compact && menu)" :selected="selected" :grid="grid"
-        :touch="touchControls" @adjust="adjustHeight" />
+      <template v-if="postureTools && !(compact && menu) && !deployment">
+        <PostureControl :selected="posturePieces" :grid="grid" :axis="axis" :raised="cam.pitch < 90"
+          :small="viewport.height < 400 || available < 360" :narrow="available < 360"
+          @pick="pickAxis" @adjust="adjustPosture" />
+        <PostureHandles v-if="cam.pitch < 90 && selected.length === 1 && !menu"
+          :pose="displayed.find(p => p.t.id === selected[0].id)!" :pitch="cam.pitch" :touch="touchControls"
+          :width="available" :height="viewport.height" :dragging="postureDrag" :axis="axis"
+          @adjust="adjustPosture" @finish="finishPosture" @wheel="wheel" />
+      </template>
       <button v-if="cam.pitch < 90 && selected.length === 1 && overlaps.length > 1 && overlaps.includes(selected[0].id)"
         class="float stack-cycle" title="切换重叠棋子" aria-label="切换重叠棋子" @click="cyclePiece">
         <Icon name="layers" :size="16" />{{ overlaps.indexOf(selected[0].id) + 1 }}/{{ overlaps.length }}
@@ -832,8 +839,9 @@ onBeforeUnmount(api.stop)
         /></label>
         <label>高度（格）<input type="number" step=".5" min="-100" max="100" v-model.number="draft.elevation" /></label>
         <label
-          >角度 {{ draft.rotation }}°<input type="range" min="-180" max="180" v-model.number="draft.rotation"
+          >朝向 {{ draft.rotation }}°<input type="range" min="-360" max="360" v-model.number="draft.rotation"
         /></label>
+        <label>仰角 {{ draft.tilt }}°<input type="range" :min="-maxTokenTilt" :max="maxTokenTilt" v-model.number="draft.tilt" /></label>
         <label>层级<input type="number" v-model.number="draft.layer" /></label>
         <label>携带光源<input type="checkbox" v-model="draft.lit" /></label>
         <template v-if="draft.lit">
