@@ -24,6 +24,8 @@
     "capabilities": [
       "context.read",
       "members.read",
+      "characters.read",
+      "theater.dialogue.subscribe",
       "attachments.upload",
       "events.subscribe",
       "backend.call"

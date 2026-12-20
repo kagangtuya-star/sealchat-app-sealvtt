@@ -27,6 +27,21 @@ export function connection() {
   const message = ref('')
   const syncError = ref('')
   const connected = ref(false)
+  const dialogueClient = shallowRef<ChannelEmbedClient>()
+  // Map switches can mount the next overlay before the previous request resolves.
+  let subscriptions = Promise.resolve()
+  let subscriptionVersion = 0
+  function subscribeRoles(identityIds: string[]) {
+    const current = dialogueClient.value
+    const version = ++subscriptionVersion
+    subscriptions = subscriptions.then(async () => {
+      if (version !== subscriptionVersion || !current || current !== dialogueClient.value) return
+      if (identityIds.length) await current.theater.dialogue.subscribeMany({ identityIds })
+      else await current.theater.dialogue.unsubscribe()
+    }).catch(() => {
+      if (version === subscriptionVersion && identityIds.length && connected.value) tell('对白订阅失败，请检查宿主版本和应用授权')
+    })
+  }
   let client: ChannelEmbedClient
   let timer = 0,
     sceneTimer = 0,
@@ -390,6 +405,7 @@ export function connection() {
       client = current
       if (closed) return client.close()
       active = true
+      dialogueClient.value = client
       offline = false
       document.addEventListener('visibilitychange', visibility)
       client.events.on('vtt.changed', changed)
@@ -431,6 +447,7 @@ export function connection() {
         if (closed || current !== client) return
         epoch++
         active = false
+        dialogueClient.value = undefined
         recovering = false
         pause()
         syncError.value = ''
@@ -449,6 +466,7 @@ export function connection() {
     }
   }
   function stop() {
+    dialogueClient.value = undefined
     closed = true
     active = false
     epoch++
@@ -468,6 +486,8 @@ export function connection() {
     }
   }
   return {
+    dialogueClient,
+    subscribeRoles,
     state,
     live,
     members,
