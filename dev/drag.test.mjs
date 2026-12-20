@@ -114,6 +114,43 @@ test('space measurement snaps raised bodies above the board, appends one leg and
   assert.equal(writes.length, 0)
 })
 
+test('wheel previews a group turn, wraps headings and commits one batch without zooming', async t => {
+  const { ui, scene, writes } = setup(t)
+  ui.over.selected = ['p0', 'p1']
+  scene.pieces[0].rotation = 350
+  scene.pieces[1].rotation = 40
+  const z = ui.cam.z
+  ui.wheel({ ctrlKey: true, deltaY: 100 })
+  ui.wheel({ ctrlKey: true, shiftKey: true, deltaY: 100 })
+  assert.equal(ui.cam.z, z)
+  assert.deepEqual(ui.posturePieces.value.map(p => p.rotation), [10, 60])
+  assert.equal(writes.length, 0)
+  ui.finishPosture()
+  await tick()
+  assert.equal(writes.length, 1)
+  assert.deepEqual(writes[0].data.items.map(i => i.patch), [{ rotation: 10 }, { rotation: 60 }])
+  writes[0].resolve(undefined)
+  await tick()
+  assert.deepEqual(ui.posturePieces.value.map(p => p.rotation), [350, 40])
+})
+
+test('tilt drag previews from its start and cancellation never writes', async t => {
+  const { ui, writes } = setup(t)
+  ui.cam.pitch = 45
+  ui.over.selected = ['p0']
+  ui.adjustPosture('tilt', 50, true, 'drag')
+  ui.adjustPosture('tilt', -120, true, 'drag')
+  assert.equal(ui.posturePieces.value[0].tilt, -120)
+  ui.adjustPosture('tilt', -200, true, 'drag')
+  assert.equal(ui.posturePieces.value[0].tilt, -180)
+  ui.adjustPosture('tilt', 200, true, 'drag')
+  assert.equal(ui.posturePieces.value[0].tilt, 180)
+  ui.finishPosture(true)
+  await tick()
+  assert.equal(ui.posturePieces.value[0].tilt ?? 0, 0)
+  assert.equal(writes.length, 0)
+})
+
 test('rapid group height steps retain differences, clamp and wait for each version', async t => {
   const { ui, scene, writes } = setup(t)
   ui.cam.pitch = 45

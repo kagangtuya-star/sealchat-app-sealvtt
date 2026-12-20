@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { defaultBackdrop, initialCatalog, initialScene, maskSize, piece } from '../src/model.ts'
-import { anchorAt, fitZoom, poses, projection, visibleAt, viewAngles, defaultView } from '../src/projection.ts'
+import { anchorAt, bodyOffset, fitZoom, poses, projection, visibleAt, viewAngles, defaultView } from '../src/projection.ts'
 import { changePiece, edit } from '../backend/actions.ts'
 import { packScene, unpackScene } from '../src/geometry.ts'
 import { visibleWallRuns } from '../src/collision.ts'
@@ -83,6 +83,33 @@ test('only the GM can publish validated background layers and stale updates do n
   assert.deepEqual(result.backdrop, { ...bg, version: 1 })
   save({ ...result.backdrop, far: '', near: '' })
   assert.equal(scene.backdrop.near, '')
+})
+
+test('card turns with the base, leans around its foot and stays pickable edge-on', () => {
+  const scene = initialScene(board), token = scene.pieces[0]
+  const over = { drag: {}, committing: {}, live: { moving: [] } }
+  const pose = camera => poses({ board, scene, gm: true }, over, scene.grid, camera).find(p => p.t.id === token.id)
+  for (const tilt of [-181, 181, '20', null, Infinity])
+    assert.throws(() => changePiece(token, { tilt }, false, board), { code: 'INVALID_PARAMS' })
+  const foot = pose(cam).foot
+  for (const rotation of [0, 45, 90, 135, 180, 270, 315]) {
+    for (const tilt of [-180, -120, -90, -30, 0, 30, 90, 120, 180]) {
+      scene.pieces[0] = changePiece(token, { tilt, rotation }, false, board)
+      const p = pose(cam)
+      approx(p.foot, foot)
+      if (Math.abs(tilt) === 180) approx(p.center, { x: foot.x, y: foot.y + p.lift })
+      if (rotation === 45 && Math.abs(tilt) === 120) assert.ok(p.center.y > foot.y)
+      approx(bodyOffset(p.center, p), { x: 0, y: 0 })
+      if (p.lean) {
+        const { a, b, det } = p.lean
+        assert.ok(Math.abs(det) > .11)
+        approx(bodyOffset({ x: p.center.x + a * 10, y: p.center.y + b * 10 }, p), { x: 10, y: 0 })
+      }
+      if (rotation === 45 && tilt === 0) assert.ok(Math.abs(p.lean.a) < .2)
+      if (rotation === 135 && tilt === 0) assert.ok(p.lean.a < -.99)
+      assert.equal(pose({ ...cam, pitch: 90 }).lean, undefined)
+    }
+  }
 })
 
 test('altitude moves only the displayed piece, not its light, wall collision or ground anchor', () => {
