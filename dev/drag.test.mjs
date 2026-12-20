@@ -3,13 +3,14 @@ import test from 'node:test'
 import { registerHooks } from 'node:module'
 import { initialCatalog, initialScene } from '../src/model.ts'
 import { projection, pieceAnchor } from '../src/projection.ts'
+import { heights } from '../src/terrain.ts'
 
 // Exercise the pointer controller with delayed RPCs, without mounting a browser.
 const stubs = {
   vue: `export const ref=value=>({value}), reactive=x=>x, computed=f=>({get value(){return f()}}),
     watch=()=>{}, onMounted=()=>{}, onBeforeUnmount=()=>{}`,
   './render': `export const doorAt=()=>{}, effectiveMarks=x=>x, hitDrawing=()=>false, layerOf=()=> 'play',
-    pieceLayout=()=>({radius:20}), render=()=>{}, snap=x=>x`,
+    pieceLayout=()=>({radius:20}), render=()=>{}, snap=x=>x, terrainColors=()=>[]`,
   './markGeometry': 'export const corners=[], markHandle=()=>-1, transformMark=x=>x',
   './legacy/shortcuts': 'export default {}',
 }
@@ -64,6 +65,41 @@ function setup(t) {
   }
   return { ui, locks, releases, writes, drag, step, scene }
 }
+
+test('terrain pointer strokes commit once and queue rapid edits against the prior terrain version', async t => {
+  const { ui, writes, drag } = setup(t)
+  ui.choose('terrain')
+  ui.brush.action = 'raise'
+  drag(32, 32, 220)
+  drag(32, 32, 96)
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].data.op, 'terrain')
+  assert.deepEqual([...heights(writes[0].data.terrain).slice(0, 5)], [2, 2, 2, 2, 0])
+  writes[0].resolve({ revision: 1 })
+  await tick()
+  assert.equal(writes[1].data.terrain.version, 1)
+  assert.deepEqual([...heights(writes[1].data.terrain).slice(0, 5)], [4, 4, 2, 2, 0])
+  writes[1].resolve({ revision: 2 })
+  await tick()
+  assert.equal(ui.over.terrain, undefined)
+})
+
+test('cancelling terrain or failing an earlier stroke never publishes its dependent preview', async t => {
+  const { ui, writes, drag } = setup(t)
+  ui.choose('terrain', 'terrainRect')
+  const e = { clientX: 32, clientY: 32, pointerId: 1, button: 0 }
+  ui.down(e)
+  ui.cancelPointer(e)
+  assert.equal(ui.over.terrain, undefined)
+  assert.equal(writes.length, 0)
+  drag(32, 32, 96)
+  ui.down(e)
+  writes[0].resolve(undefined)
+  await tick()
+  await ui.up(e)
+  assert.equal(ui.over.terrain, undefined)
+  assert.equal(writes.length, 1)
+})
 
 test('dragging a raised figure outside the top edge keeps the original grab offset across rotation', async t => {
   const { ui, scene, writes } = setup(t)

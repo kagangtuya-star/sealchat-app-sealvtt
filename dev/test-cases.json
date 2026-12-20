@@ -10,6 +10,41 @@
       "expectSubset": { "board": { "id": "Dungeon" }, "scene": { "fogEnabled": true, "dynamic": true, "dark": true } }
     },
     {
+      "name": "players cannot edit terrain",
+      "client": "bob", "action": "backend.call", "method": "vtt",
+      "params": { "op": "terrain", "board": "Dungeon" },
+      "expectErrorCode": "PERMISSION_DENIED"
+    },
+    {
+      "name": "GM paints a two-cell-high plateau",
+      "client": "alice", "action": "backend.call", "method": "vtt",
+      "params": { "op": "terrain", "board": "Dungeon", "terrain": {
+        "x": 0, "y": 0, "size": 64, "cols": 25, "rows": 16, "data": "!b4:4",
+        "material": "stone", "patternScale": 140, "color": "#887868", "version": 0
+      } },
+      "expectEvent": { "client": "bob", "topic": "vtt.changed", "expectSubset": { "board": "Dungeon" } }
+    },
+    {
+      "name": "undo terrain", "client": "alice", "action": "backend.call", "method": "vtt",
+      "params": { "op": "undo", "board": "Dungeon" }
+    },
+    {
+      "name": "terrain revision advances on undo", "client": "alice", "action": "backend.call", "method": "vtt",
+      "params": { "op": "read" }, "expectSubset": { "scene": { "terrain": { "data": "", "version": 2, "patternScale": 100 } } }
+    },
+    {
+      "name": "redo terrain", "client": "alice", "action": "backend.call", "method": "vtt",
+      "params": { "op": "redo", "board": "Dungeon" }
+    },
+    {
+      "name": "restored terrain", "client": "alice", "action": "backend.call", "method": "vtt",
+      "params": { "op": "read" }, "expectSubset": { "scene": { "terrain": { "data": "!b4:4", "version": 3, "material": "stone", "patternScale": 140 } } }
+    },
+    {
+      "name": "return to flat scene", "client": "alice", "action": "backend.call", "method": "vtt",
+      "params": { "op": "undo", "board": "Dungeon" }
+    },
+    {
       "name": "GM opens the demo dungeon",
       "client": "alice",
       "action": "backend.call",
