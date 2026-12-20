@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ancestors, resolvePreset, type Point, type State } from './model'
 import { pieceAnchor, projection, visibleAt } from './projection'
+import { groundHeight } from './terrain'
 import { snap, type Camera } from './render'
 import { arrange, type Deployment, type Formation, type Numbering, type Placement } from './deployment'
 import { url } from './assets'
@@ -63,7 +64,8 @@ const view = computed(() => projection(props.cam))
 const cssPoint = (p: Point) => ({ left: `${p.x}px`, top: `${p.y}px` })
 function ghost(t: typeof preview.value.items[number]) {
   const r = t.size * props.cam.z * 0.46
-  const { body, height } = pieceAnchor(t, r, !!t.art, view.value, t.elevation * props.cam.z)
+  const { body, height } = pieceAnchor(t, r, !!t.art, view.value, t.elevation * props.cam.z,
+    groundHeight(props.state.scene.terrain, t))
   return { ...cssPoint(body), width: `${2 * r}px`, height: `${2 * height}px`,
     transform: `translate(-50%, -50%) rotate(${view.value.rise ? 0 : t.rotation}deg)` }
 }
@@ -74,9 +76,10 @@ const center = computed(() => {
     Math.max(...items.map(p => p[axis] + p.size / 2))) / 2
   return { x: midpoint('x'), y: midpoint('y') }
 })
+const projectedCenter = computed(() => view.value.project(center.value, groundHeight(props.state.scene.terrain, center.value)))
 const right = ref(false), top = ref(false)
 function positionPanel() {
-  const p = view.value.project(center.value)
+  const p = projectedCenter.value
   right.value = p.x < innerWidth / 2
   top.value = p.y > innerHeight * .57
 }
@@ -135,7 +138,7 @@ onBeforeUnmount(() => {
         :class="{ art: t.art, invalid: t.blocked || (preview.error && !preview.items.some(p => p.blocked)) }"
         :style="ghost(t)"
         :src="t.src" />
-      <div v-if="preview.items.length" class="anchor" :style="cssPoint(view.project(center))">
+      <div v-if="preview.items.length" class="anchor" :style="cssPoint(projectedCenter)">
         <strong v-if="mode === 'stack'">{{ count }}</strong>
         <Icon v-else name="crosshair" :size="18" />
       </div>

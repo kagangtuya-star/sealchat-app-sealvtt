@@ -4,15 +4,16 @@ import { clamp, type Mark } from './model'
 import { fontSize, textLayout } from './markGeometry'
 import { noteInk, type Camera } from './render'
 import { projection } from './projection'
+import { groundHeight, type Terrain } from './terrain'
 import Icon from './Icon.vue'
 
-const props = defineProps<{ mark: Mark; cam: Camera }>()
+const props = defineProps<{ mark: Mark; cam: Camera; terrain?: Terrain }>()
 const emit = defineEmits<{ finish: [cancelled?: boolean]; text: [value: string] }>()
 const field = ref<HTMLTextAreaElement>()
 const layout = computed(() => {
   const { mark, cam } = props
   const box = textLayout(mark)
-  const anchor = projection(cam).project(box)
+  const anchor = projection(cam).project(box, groundHeight(props.terrain, mark.points[0]))
   const inline = cam.pitch === 90 && mark.id && fontSize(mark) * cam.z >= 12 && box.width * cam.z < innerWidth - 24 &&
     box.height * cam.z < innerHeight * 0.6
   const size = inline ? fontSize(mark) * cam.z : clamp(fontSize(mark) * cam.z, 15, 48)

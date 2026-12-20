@@ -1,6 +1,7 @@
 import { getTemplatePointsInPixels } from './legacy/helpers/spellTemplates'
 import { beamWidth, volumeOffset } from './spatial'
 import type { Projection } from './projection'
+import { groundHeight, type Terrain } from './terrain'
 import { clamp, distance, isText, pivotOf, rotate, type Board, type Grid, type Mark, type Point } from './model'
 
 const metrics = document.createElement('canvas').getContext('2d')!
@@ -47,11 +48,11 @@ export function markFrame(m: Mark, z: number) {
   const at = (x: number, y: number) => rotate({ x: center.x + x, y: center.y + y }, center, angle)
   return { center, angle, w, h, handles: [...corners.map(p => at(p.x * w, p.y * h)), at(0, -h - 25 / z)] }
 }
-export function markHandle(m: Mark, client: Point, z: number, view: Projection, grid: Grid, touch = false) {
+export function markHandle(m: Mark, client: Point, z: number, view: Projection, grid: Grid, touch = false, terrain?: Terrain) {
   const p = { x: client.x, y: client.y - volumeOffset(m, view, grid.size * z) }
   let best = touch ? 16 : 10, index = -1
   markFrame(m, z).handles.forEach((h, i) => {
-    const d = distance(view.project(h), p)
+    const d = distance(view.project(h, groundHeight(terrain, h)), p)
     if (d <= best) {
       best = d
       index = i
