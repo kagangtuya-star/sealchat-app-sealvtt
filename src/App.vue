@@ -19,6 +19,7 @@ import StrokeOptions from './StrokeOptions.vue'
 import MapText from './MapText.vue'
 import { fontSize } from './markGeometry'
 import { solidNames, spatialDistance } from './spatial'
+import { absoluteRoute } from './terrain'
 import QuickEdit from './QuickEdit.vue'
 import TokenHud from './TokenHud.vue'
 import TurnMarker from './TurnMarker.vue'
@@ -29,6 +30,7 @@ import PostureHandles from './PostureHandles.vue'
 import { maxTokenTilt, type Backdrop } from './model'
 import StandeeField from './StandeeField.vue'
 import WeatherStrip from './WeatherStrip.vue'
+import TerrainStrip from './TerrainStrip.vue'
 import Notebook from './Notebook.vue'
 import { defaultChaseSpeed, defaultMoveSpeed, maxChaseSpeed, distance, weatherPresetGroups, weatherPresets, weatherSeed, type Mark } from './model'
 import { weatherEngine, type WeatherPrefs } from './weather'
@@ -40,6 +42,7 @@ const weatherCanvas = ref<HTMLCanvasElement>()
 const backdropPreview = ref<Backdrop>()
 const {
   gm,
+  brush, terrain, terrainStyle, terrainPreview, terrainBusy, autoTerrain, resetTerrain,
   cam,
   view,
   displayed,
@@ -152,7 +155,7 @@ const captionField = computed(() => selectedMark.value
   ? !!selectedMark.value.template : tool.value === 'cone' && mode.value !== 'moveMark')
 const labelMode = computed(() => ['text', 'note'].includes(shape.value))
 const filled = computed(() => selectedMark.value?.fill ?? (tool.value === 'cone' ? ink.templateFill : ink.fill))
-const measured = computed(() => spatialDistance(over.measure, grid.value))
+const measured = computed(() => spatialDistance(absoluteRoute(state.value?.scene.terrain, over.measure, grid.value), grid.value))
 const endpoints = ['start', 'end'] as const
 const endpoint = (key: typeof endpoints[number]) => over.measure.at(key === 'start' ? 0 : -1)
 function editHeight(e: Event, key: 'elevation' | 'thickness' | 'start' | 'end', old: number) {
@@ -319,7 +322,7 @@ function weatherSource() {
     mask: !omniscient && weather?.hideUnexplored && s.mask ? over.live.mask || s.mask : undefined,
     prefs,
     // Precision tools keep their lines and labels readable through heavy weather.
-    dim: ['measure', 'brush', 'cone'].includes(tool.value) ? 0.4 : 1,
+    dim: ['measure', 'brush', 'cone', 'terrain'].includes(tool.value) ? 0.4 : 1,
   }
 }
 watch([() => state.value?.scene.weather, () => over.weather, () => state.value?.board.id, prefs], () => engine?.wake(),
@@ -390,6 +393,7 @@ onBeforeUnmount(api.stop)
       :class="{ pan: tool === 'pan' || mode === 'repair', draw: tool !== 'select' && tool !== 'pan' && !['selectLayer', 'repair'].includes(mode), hover: over.hover }"
       @pointerdown="down"
       @pointermove="move"
+      @pointerleave="over.terrainHover = undefined"
       @pointerup="up"
       @pointercancel="cancelPointer"
       @dblclick="dbl"
@@ -536,7 +540,7 @@ onBeforeUnmount(api.stop)
           </button>
         </div>
       </nav>
-      <MapText v-if="over.editing" :mark="over.editing" :cam="cam"
+      <MapText v-if="over.editing" :mark="over.editing" :cam="cam" :terrain="scene.terrain"
         @text="over.editing.text = $event" @finish="finishText" />
       <ToolStrip v-if="floating && !state.preview" :tool="tool" :mode="mode" :layer-selected="!!layerSelection.length"
         :selected="!!selectedMark" :combat="!!scene.battle.ids.length" :compact="compact" @choose="options"
@@ -673,6 +677,9 @@ onBeforeUnmount(api.stop)
           </template>
         </template>
         <WeatherStrip v-if="tool === 'weather' && over.weather" :key="state.board.id" :weather="over.weather" />
+        <TerrainStrip v-if="tool === 'terrain' && gm" :terrain="terrain" :brush="brush" :mode="mode"
+          :preview="terrainPreview" :busy="terrainBusy" :undo="state.undo" :redo="state.redo"
+          @material="terrainStyle" @auto="autoTerrain" @cancel="resetTerrain" @history="update({ op: $event })" />
         <template v-if="tool === 'grid' && over.grid">
           <div class="settings-group grid-fields">
             <select title="网格" aria-label="网格" v-model="over.grid.type">
@@ -917,10 +924,10 @@ onBeforeUnmount(api.stop)
           <Icon :name="bars.bottom ? 'chevron-down' : 'chevron-up'" :size="15" />
         </button>
         <template v-if="bars.bottom && state.canEdit && !state.preview">
-          <button title="撤销" :disabled="!state.undo" @click="update({ op: 'undo' })">
+          <button title="撤销" :disabled="!state.undo || terrainBusy || terrainPreview" @click="update({ op: 'undo' })">
             <Icon name="undo-2" />
           </button>
-          <button title="重做" :disabled="!state.redo" @click="update({ op: 'redo' })">
+          <button title="重做" :disabled="!state.redo || terrainBusy || terrainPreview" @click="update({ op: 'redo' })">
             <Icon name="redo-2" />
           </button>
         </template>

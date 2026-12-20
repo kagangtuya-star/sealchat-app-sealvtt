@@ -8,7 +8,7 @@ const props = defineProps<{ tool: string; mode: string; selected: boolean; layer
 defineEmits(['choose', 'close', 'remove', 'finish'])
 const strip = ref<HTMLElement>()
 const expanded = ref(!props.compact)
-const settings = computed(() => props.selected || ['light', 'fog', 'wall'].includes(props.tool) || (['brush', 'cone', 'grid', 'weather'].includes(props.tool)
+const settings = computed(() => props.selected || ['light', 'fog', 'wall', 'terrain'].includes(props.tool) || (['brush', 'cone', 'grid', 'weather'].includes(props.tool)
   && !['moveMark', 'erase'].includes(props.mode)))
 const position = ref<{ left: string; top: string }>()
 let drag: { dx: number; dy: number } | undefined
@@ -30,7 +30,9 @@ function start(e: PointerEvent) {
   drag = { dx: e.clientX - left, dy: e.clientY - top }
   ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
 }
-watch(() => [props.tool, props.selected, props.compact], () => { expanded.value = props.mode === 'repair' || !props.compact })
+watch(() => [props.tool, props.selected, props.compact], () => {
+  expanded.value = props.mode === 'repair' || props.tool === 'terrain' || !props.compact
+}, { immediate: true })
 watch(() => props.layerSelected, selected => { if (selected) expanded.value = false })
 const observer = new ResizeObserver(constrain)
 onMounted(() => {
@@ -44,7 +46,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section ref="strip" class="float strip" :class="{ placed: position, 'below-combat': combat, drawing: tool === 'brush', walls: tool === 'wall', templates: tool === 'cone' }" :style="position">
+  <section ref="strip" class="float strip" :class="{ placed: position, 'below-combat': combat, drawing: tool === 'brush', walls: tool === 'wall', templates: tool === 'cone', terrain: tool === 'terrain' }" :style="position">
     <div class="row">
       <button class="grip" title="移动工具条" aria-label="移动工具条" @pointerdown="start"
         @pointermove="drag && place($event.clientX - drag.dx, $event.clientY - drag.dy)"
@@ -106,6 +108,10 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--line);
 }
 .strip-settings:has(.grid-fields, .weather-fields) { max-width: 484px; }
+.terrain .strip-options { flex: 1 1 auto; }
+@media (min-width: 881px) {
+  .terrain:not(.placed) { left: 76px; transform: none; max-width: calc(100% - var(--notes) - 84px); }
+}
 :global(main.compact .strip) { max-height: min(42dvh, calc(100% - 120px)); }
 :global(main.compact:not(.top-open) .strip:not(.placed, .below-combat)) {
   top: var(--edge);
@@ -125,6 +131,7 @@ onBeforeUnmount(() => {
   .strip-settings { gap: 3px 6px; padding-inline: 0; }
 }
 @media (max-width: 425px) {
+  .terrain .strip-options { order: 1; flex-basis: 100%; }
   .drawing .strip-options { grid-template-columns: repeat(6, minmax(22px, 1fr)); }
   .drawing .strip-options button { width: 100%; }
 }

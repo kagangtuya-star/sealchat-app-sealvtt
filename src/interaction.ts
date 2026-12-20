@@ -1,11 +1,14 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type Ref } from 'vue'
 import type { connection } from './connection'
 import type { Numbering, Placement } from './deployment'
-import { doorAt, effectiveMarks, hitDrawing, layerOf, pieceLayout, render, snap, type Overlay } from './render'
+import { doorAt, effectiveMarks, hitDrawing, layerOf, pieceLayout, render, snap, terrainColors, type Overlay } from './render'
 import { snapCorner } from './gridGeometry'
-import { anchorAt, bodyOffset, defaultView, fitZoom, pieceAnchor, poses, projection, viewAngles, type Camera, type View } from './projection'
+import { anchorAt, bodyOffset, defaultView, fitZoom, pieceAnchor, poses, projection, stepMotion, viewAngles, type Camera, type View } from './projection'
 import { corners, markHandle, transformMark } from './markGeometry'
 import { volumeOffset } from './spatial'
+import { cellAt, encodeHeights, groundHeight, heights, terrainBudget, terrainGrid, type Terrain } from './terrain'
+import { defaultBrush, selectRegion, terrainStroke } from './terrainBrush'
+import { terrainPoint } from './terrainMesh'
 import { appendWaypoint, pathBlocked, resolveMove, wallColliders, type Waypoint } from './collision'
 import { wallCapacity } from './geometry'
 import { groupDelta, inLayer, inside, inSelectionBox, joinedWalls, layerHit, transformedPoints, type LayerChange } from './layerSelection'
@@ -23,11 +26,16 @@ export const tools = [
   ['ping', 'map-pin', '指示 · Q'],
   ['fog', 'cloud-fog', '迷雾层 · F'],
   ['wall', 'wall-brick', '墙体层 · 墙体与门窗'],
+  ['terrain', 'layers', '地形 · 区块高度'],
   ['light', 'sun', '光照层 · 光源'],
   ['weather', 'cloud-rain', '天气'],
   ['grid', 'grid-3x3', '地图设置 · 网格与移动速度'],
 ]
 export const choices: Record<string, string[][]> = {
+  terrain: [
+    ['terrain', '地形笔刷'], ['terrainRect', '矩形高台'], ['terrainStairs', '阶梯'],
+    ['terrainCut', '半格斜切'], ['terrainWand', '魔棒选区'], ['terrainPick', '吸取高度'], ['terrainErase', '擦平地形'],
+  ],
   brush: [
     ['brush', '画笔'],
     ['paint', '涂抹'],
@@ -85,6 +93,8 @@ export const choices: Record<string, string[][]> = {
   ],
 }
 export const toolIcons: Record<string, string> = {
+  terrain: 'paintbrush', terrainRect: 'square', terrainStairs: 'rows-2', terrainCut: 'triangle',
+  terrainPick: 'pipette', terrainWand: 'sparkles', terrainErase: 'eraser',
   selectLayer: 'mouse-pointer-2',
   brush: 'pencil', paint: 'paintbrush', line: 'slash', arrow: 'arrow-up-right', rect: 'square',
   circle: 'circle', triangle: 'triangle', polygon: 'octagon', text: 'type', note: 'sticky-note',
@@ -201,7 +211,10 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   const grid = computed(() => over.grid || state.value!.scene.grid)
   const center = () => ({ x: (canvas.value?.clientWidth || 0) / 2, y: (canvas.value?.clientHeight || 0) / 2 })
   const plane = computed(() => projection(cam))
-  const world = (p: Point) => plane.value.unproject(p)
+  const flat = (p: Point) => plane.value.unproject(p)
+  const world = (p: Point) => state.value
+    ? terrainPoint(state.value.scene.terrain, state.value.board, plane.value, p) : flat(p)
+  const surface = (p: Point) => plane.value.project(p, groundHeight(state.value?.scene.terrain, p))
   const bounded = (p: Point) => ({
     x: clamp(p.x, 0, state.value!.board.width),
     y: clamp(p.y, 0, state.value!.board.height),
@@ -232,9 +245,14 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     localTimer = 0
   function redraw() {
     if (!frame)
-      frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(now => {
         frame = 0
-        if (canvas.value && state.value) render(canvas.value, state.value, cam, over, displayed.value, redraw)
+        if (canvas.value && state.value) {
+          if (steps.active()) stepTime.value = now
+          render(canvas.value, state.value, cam, over, displayed.value, redraw,
+            over.terrainEdit && !terrainPreview.value ? { mode: mode.value, brush, painting: gesture?.kind === 'paintTerrain' } : undefined)
+          if (steps.active()) redraw()
+        }
       })
   }
   const flatTool = computed(() => ['grid', 'wall', 'light', 'fog'].includes(tool.value))
@@ -244,14 +262,15 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   function orient(instant = false, mid = center()) {
     cancelAnimationFrame(turnFrame)
     cancelAnimationFrame(animation)
-    const anchor = world(mid), from = { ...cam }
+    const anchor = flat(mid), from = { ...cam }
     const target = viewAngles(view, flatTool.value)
     const diff = ((target.yaw - from.yaw + 540) % 360 + 360) % 360 - 180
     const board = state.value?.board
+    const terrain = state.value?.scene.terrain
     const viewport = center()
     fittingTurn = !!board && mid.x === viewport.x && mid.y === viewport.y &&
-      (turnFrame ? fittingTurn : Math.abs(fitZoom(cam, board, mid) - cam.z) < 0.0001)
-    const end = fittingTurn && board ? fitZoom({ ...cam, ...target }, board, mid) : cam.z
+      (turnFrame ? fittingTurn : Math.abs(fitZoom(cam, board, mid, terrain) - cam.z) < 0.0001)
+    const end = fittingTurn && board ? fitZoom({ ...cam, ...target }, board, mid, terrain) : cam.z
     const start = performance.now()
     function step(now: number) {
       const t = clamp((now - start) / 300, 0, 1)
@@ -285,13 +304,13 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     cancelAnimationFrame(animation)
     const { width, height } = state.value.board,
       p = center()
-    cam.z = fitZoom(cam, state.value.board, p)
+    cam.z = fitZoom(cam, state.value.board, p, state.value.scene.terrain)
     Object.assign(cam, anchorAt(cam, { x: width / 2, y: height / 2 }, p))
   }
   function zoom(factor: number, p = center()) {
     finishTurn()
     cancelAnimationFrame(animation)
-    const a = world(p)
+    const a = flat(p)
     cam.z = clamp(cam.z * factor, 0.01, 10)
     Object.assign(cam, anchorAt(cam, a, p))
   }
@@ -318,7 +337,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       menu.value = undefined
       over.selected = [p.id]
       const pose = displayed.value.find(v => v.t.id === id)
-      focus(pose && p.elevation ? world({ x: pose.body.x, y: (pose.body.y + pose.ground.y) / 2 }) : p)
+      focus(pose && (p.elevation || pose.base) ? flat({ x: pose.body.x, y: (pose.body.y + pose.ground.y) / 2 }) : p)
     }
   }
   function closeUp() {
@@ -329,9 +348,9 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     const t = target.t
     const z = clamp(Math.max(cam.z, 56 / (t.size * grid.value.size)), .01, 10)
     const pose = pieceAnchor(t, t.size * grid.value.size * .46 * z, !!t.standee, plane.value,
-      (t.elevation || 0) * grid.value.size * z)
+      (t.elevation || 0) * grid.value.size * z, target.base)
     const offset = (pose.ground.y - pose.body.y) / 2
-    focus(world({ x: pose.ground.x, y: pose.ground.y - offset * cam.z / z }), z)
+    focus(flat({ x: pose.ground.x, y: pose.ground.y - offset * cam.z / z }), z)
   }
   function signal(kind: string, p: Point, points?: Point[], echo = true) {
     if (!state.value?.canEdit || state.value.preview) return
@@ -456,7 +475,88 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     return gm.value ? wallColliders(state.value.scene.marks) : state.value.scene.colliders || []
   })
   const activeColliders = () => collisionMap.value
+  const brush = reactive(defaultBrush())
+  watch(brush, redraw)
+  const terrainPreview = ref(false)
+  const terrainBusy = ref(false)
+  const lattice = computed(() => state.value?.scene.terrain ?? terrainGrid(state.value!.board, grid.value))
+  const terrain = computed(() => over.terrain ?? lattice.value)
+  let publishing: Promise<boolean> | undefined
+  function resetTerrain() {
+    terrainPreview.value = false
+    over.terrain = undefined
+    over.terrainHover = undefined
+  }
+  function publishTerrain(next: Terrain) {
+    if (next.data.length > terrainBudget) {
+      tell('地形数据已满，请简化地形')
+      resetTerrain()
+      return
+    }
+    const pending = publishing, epoch = generation
+    const board = state.value!.board.id
+    terrainPreview.value = false
+    terrainBusy.value = true
+    over.terrain = { ...next, version: next.version + 1 }
+    const write = async () => {
+      if (pending && !await pending) return false
+      if (epoch !== generation || !gm.value || state.value?.board.id !== board) return false
+      return !!await update({ op: 'terrain', terrain: next })
+    }
+    const commit = publishing = write()
+    void commit.then(ok => {
+      if (publishing !== commit) return
+      publishing = undefined
+      terrainBusy.value = false
+      if (!ok && gesture?.kind === 'paintTerrain') cancel()
+      if (gesture?.kind !== 'paintTerrain' && !terrainPreview.value) over.terrain = undefined
+    })
+  }
+  function terrainStyle(change: Partial<Pick<Terrain, 'material' | 'color' | 'patternScale'>>) {
+    if (!gm.value || gesture || terrainPreview.value) return
+    const t = terrain.value
+    const next = { ...t, ...change, data: t.data || encodeHeights(heights(t)) }
+    if (next.material !== t.material || next.color !== t.color || next.patternScale !== t.patternScale) publishTerrain(next)
+  }
+  function region(t: Terrain, seed?: number) {
+    try {
+      return selectRegion(t, terrainColors(state.value!.board, t, redraw), activeColliders(), brush.tolerance, seed)
+    } catch (e) {
+      tell(e instanceof Error ? e.message : '地图取色失败')
+    }
+  }
+  function autoTerrain() {
+    if (!gm.value || gesture || terrainBusy.value) return
+    if (terrainPreview.value) return publishTerrain(terrain.value)
+    const t = terrain.value, cells = region(t)
+    if (!cells) return
+    if (!cells.length) return tell('未识别到外围暗区，可调高识别阈值')
+    const next = terrainStroke(t, cells[0], 'terrain', { ...brush, action: 'set' }, cells)(cells[0])
+    if (!next || next.data === t.data) return tell('地形没有变化')
+    if (next.data.length > terrainBudget) return tell('识别结果超出地形容量，请降低阈值')
+    terrainPreview.value = true
+    over.terrain = next
+  }
+  function paintTerrain(p: Point, sample = false) {
+    if (!gm.value || terrainPreview.value) return
+    const t = terrain.value, i = cellAt(t, p)
+    if (i < 0) return
+    if (sample || mode.value === 'terrainPick') {
+      brush.level = heights(t)[i] & 31
+      brush.action = 'set'
+      if (!sample) mode.value = 'terrain'
+      return
+    }
+    const cells = mode.value === 'terrainWand' ? region(t, i) : undefined
+    if (mode.value === 'terrainWand' && !cells) return
+    const run = terrainStroke(t, i, mode.value, { ...brush }, cells)
+    gesture = { kind: 'paintTerrain', run, initial: t }
+    over.terrain = run(i)
+    over.terrainHover = i
+  }
   function cancel() {
+    if (gesture?.kind === 'paintTerrain') over.terrain = terrainBusy.value ? gesture.initial : undefined
+    if (terrainPreview.value) resetTerrain()
     restoreTouch = undefined
     pinchStart = undefined
     over.destination = undefined
@@ -492,6 +592,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     return result
   }
   function choose(name: string, sub = name === 'wall' || name === 'light' ? 'selectLayer' : name) {
+    if (name === 'terrain' && !gm.value) return
     if (tool.value === 'weather' && name !== 'weather' && weatherDirty() && !discard) {
       discard = true
       clearTimeout(discardTimer)
@@ -518,10 +619,19 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       else over.weather = undefined
     }
     tool.value = name
+    over.terrainEdit = name === 'terrain'
+    over.terrainHover = undefined
     mode.value = sub
     panel.value = ''
   }
-  const displayed = computed(() => state.value ? poses(state.value, over, grid.value, cam, plane.value) : [])
+  const physical = computed(() => state.value ? poses(state.value, over, grid.value, cam, plane.value) : [])
+  const steps = stepMotion(), stepTime = ref(0)
+  watch(physical, (next, prev) => {
+    if (!plane.value.rise || !state.value?.scene.terrain?.data || over.terrainEdit ||
+        matchMedia('(prefers-reduced-motion: reduce)').matches) steps.reset()
+    else steps.move(prev, next, state.value.scene.terrain.size, performance.now())
+  })
+  const displayed = computed(() => steps.sample(physical.value, plane.value, stepTime.value))
   const activePose = computed(() => {
     const battle = state.value?.scene.battle
     return battle?.ids.length ? displayed.value.find(p => p.t.id === battle.current) : undefined
@@ -788,6 +898,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   }
   function context(e: PointerEvent | MouseEvent) {
     if (!state.value?.canEdit || state.value.preview) return
+    if (tool.value === 'terrain') return paintTerrain(world({ x: e.clientX, y: e.clientY }), true)
     if (mode.value === 'measure') {
       over.measure = []
       return
@@ -924,7 +1035,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     }
     const active = selectedMark.value
     const point = world(client)
-    const handle = active ? markHandle(active, client, cam.z, plane.value, grid.value, touch) : -1
+    const handle = active ? markHandle(active, client, cam.z, plane.value, grid.value, touch, state.value.scene.terrain) : -1
     function pick(m: Mark, handle = -1) {
       over.selected = []
       over.selectedMark = m.id
@@ -934,7 +1045,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (active && handle >= 0) return pick(active, handle)
     if (editing) return
     // The corners around a rotated board are scenery, not an extension of its edge cells.
-    const outside = plane.value.rise && (p.x !== point.x || p.y !== point.y)
+    const outside = (plane.value.rise || tool.value === 'terrain') && (p.x !== point.x || p.y !== point.y)
     if (mode.value === 'measure') {
       const target = rulerTarget(e, client)
       if (!outside || target) {
@@ -949,6 +1060,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       gesture = { ...start, kind: 'pan' }
       return
     }
+    if (tool.value === 'terrain') return paintTerrain(p)
     if (tool.value === 'brush' && !poly.length && !['erase', 'moveMark'].includes(mode.value)) {
       const hit = drawingAt(point, true)
       if (hit) return pick(hit)
@@ -1004,7 +1116,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
         if (!gm.value && selected.value.some((t) => t.locked)) return
         const items = selected.value.map(({ id, x, y, version }) => ({ id, x, y, version }))
         const paths = items.map(({ x, y }) => [{ x, y }])
-        gesture = { ...start, p: point, items, paths, freeMove: false, corner, tokenId: t.id, size: t.size, kind: 'token',
+        gesture = { ...start, p: point, ground: surface(t), origin: t, items, paths, freeMove: false, corner, tokenId: t.id, size: t.size, kind: 'token',
           id: `${performance.now()}:${e.pointerId}`, board: state.value.board.id, generation,
           before: [...new Set(items.map(t => commits.get(t.id)).filter(Boolean))] }
       } else {
@@ -1102,20 +1214,25 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       const after = pinch()
       if (after.span < 42 && pinchStart) pinchStart.span = 0
       if (before.span > 0 && after.span > 0) {
-        const anchor = world(before.center)
+        const anchor = flat(before.center)
         cam.z = clamp(cam.z * after.span / before.span, 0.01, 10)
         Object.assign(cam, anchorAt(cam, anchor, after.center))
       }
       return
     }
     if (pointers.has(e.pointerId)) pointers.set(e.pointerId, client)
-    const g = gesture,
-      p = position(e)
+    const g = gesture, raw = world(client), p = bounded(raw)
+    if (tool.value === 'terrain' && gm.value && (!g || g.kind === 'paintTerrain')) {
+      const i = raw.x === p.x && raw.y === p.y ? cellAt(terrain.value, p) : -1
+      over.terrainHover = i
+      if (g) over.terrain = g.run(i) ?? over.terrain
+      return
+    }
     if (!g) {
-      const wp = world(client)
+      const wp = raw
       const handle = handleAt(client)
       const m = selectedMark.value
-      const index = m ? markHandle(m, client, cam.z, plane.value, grid.value) : -1
+      const index = m ? markHandle(m, client, cam.z, plane.value, grid.value, false, state.value.scene.terrain) : -1
       const corner = handle || corners[index]
       const door =
         mode.value === 'select' && state.value.canEdit && !state.value.preview && !corner
@@ -1153,7 +1270,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       cam.y = g.cam.y + client.y - g.client.y
       return
     }
-    const pointer = g.kind === 'token' ? world(client) : p
+    const pointer = g.kind === 'token' ? raw : p
     const dx = pointer.x - g.p.x,
       dy = pointer.y - g.p.y
     if (g.kind === 'layerMove') {
@@ -1195,7 +1312,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
         const free = clamp(g.size + delta, 0.25, 20)
         const size = e.shiftKey ? clamp(Math.round(free * 2) / 2, 0.5, 20) : +free.toFixed(2)
         const shift = (size - g.size) * unit * cam.z / 2
-        const foot = plane.value.project(ref)
+        const foot = surface(ref)
         const lift = plane.value.rise * (1.09 + (selected.value[0]?.standee ? 0.48 * plane.value.rise : 0))
         const raw = bounded(world({ x: foot.x + x * shift, y: foot.y + (y + lift) * shift }))
         const colliders = bypass ? [] : activeColliders()
@@ -1205,7 +1322,10 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
         over.drag[ref.id] = { x: pos.x, y: pos.y, size }
         previewMove(g, [{ id: ref.id, ...over.drag[ref.id] }], bypass)
       } else {
-        const target = { x: ref.x + dx, y: ref.y + dy }
+        const next = state.value.scene.terrain?.data && plane.value.rise
+          ? world({ x: g.ground.x + client.x - g.client.x, y: g.ground.y + client.y - g.client.y }) : undefined
+        const target = next ? { x: ref.x + next.x - g.origin.x, y: ref.y + next.y - g.origin.y } :
+          { x: ref.x + dx, y: ref.y + dy }
         g.freeMove = e.ctrlKey || e.metaKey
         g.anchor = g.freeMove ? target : snap(target, grid.value)
         g.bypass = bypass
@@ -1343,6 +1463,13 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       return
     }
     gesture = null
+    if (g.kind === 'paintTerrain') {
+      const point = world({ x: e.clientX, y: e.clientY })
+      const next = g.run(cellAt(g.initial, point)) ?? over.terrain
+      if (next && next.data !== (g.initial.data || encodeHeights(heights(g.initial)))) publishTerrain(next)
+      else over.terrain = terrainBusy.value ? g.initial : undefined
+      return
+    }
     if (g.kind === 'tap') {
       if (!g.moved) g.action()
       return
@@ -1437,6 +1564,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
       }
     }
     if (e.key === 'Escape') {
+      if (terrainPreview.value) return resetTerrain()
       if (over.editing) return finishText(true)
       if (gesture) return cancel()
       if (over.layerIds.length) {
@@ -1486,6 +1614,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     }
     if (shortcuts.undo(e) || shortcuts.redo(e)) {
       e.preventDefault()
+      if (terrainPreview.value || gesture?.kind === 'paintTerrain' || terrainBusy.value) return
       void update({ op: shortcuts.undo(e) ? 'undo' : 'redo' })
       return
     }
@@ -1574,8 +1703,8 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     if (previous?.board === board.id) {
       finishTurn()
       cancelAnimationFrame(animation)
-      if (Math.abs(cam.z - fitZoom(cam, board, previous.mid)) < .0001) fit()
-      else Object.assign(cam, anchorAt(cam, world(previous.mid), mid))
+      if (Math.abs(cam.z - fitZoom(cam, board, previous.mid, state.value?.scene.terrain)) < .0001) fit()
+      else Object.assign(cam, anchorAt(cam, flat(previous.mid), mid))
       redraw()
       return
     }
@@ -1628,6 +1757,9 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   watch(api.connected, connected => {
     if (!connected) {
       cancel()
+      resetTerrain()
+      publishing = undefined
+      terrainBusy.value = false
       generation++
       resetPosture()
       commits.clear()
@@ -1638,7 +1770,12 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
     [() => state.value?.board.id, () => state.value?.preview, () => state.value?.gm,
       () => state.value?.canEdit, () => state.value?.libraryManager],
     ([board], [previous]) => {
+      steps.reset()
       cancel()
+      resetTerrain()
+      publishing = undefined
+      terrainBusy.value = false
+      over.terrainEdit = false
       generation++
       resetPosture()
       commits.clear()
@@ -1687,6 +1824,7 @@ export function interaction(api: ReturnType<typeof connection>, canvas: Ref<HTML
   })
   return {
     gm,
+    brush, terrain, terrainStyle, terrainPreview, terrainBusy, autoTerrain, resetTerrain,
     cam,
     view,
     displayed,
