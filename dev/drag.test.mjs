@@ -66,6 +66,28 @@ function setup(t) {
   return { ui, locks, releases, writes, drag, step, scene }
 }
 
+test('solid bases default on for old views and lightweight bases persist locally', t => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const store = new Map([['sealchat-vtt.view', '{"mode":"tilted"}']])
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => store.get(key), setItem: (key, value) => store.set(key, value),
+  } })
+  t.after(() => {
+    if (prior) Object.defineProperty(globalThis, 'localStorage', prior)
+    else delete globalThis.localStorage
+  })
+  const first = setup(t)
+  assert.equal(first.ui.cam.lightBase, false)
+  first.ui.setView({ lightBase: true })
+  assert.equal(first.ui.cam.lightBase, true)
+  const second = setup(t)
+  assert.equal(second.ui.cam.lightBase, true)
+  second.ui.setView({ lightBase: false })
+  assert.equal(second.ui.cam.lightBase, false)
+  assert.equal(JSON.parse(store.get('sealchat-vtt.view')).lightBase, false)
+  assert.equal(first.writes.length + second.writes.length, 0)
+})
+
 test('terrain pointer strokes commit once and queue rapid edits against the prior terrain version', async t => {
   const { ui, writes, drag } = setup(t)
   ui.choose('terrain')

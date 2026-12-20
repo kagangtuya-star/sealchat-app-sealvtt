@@ -85,7 +85,7 @@ test('only the GM can publish validated background layers and stale updates do n
   assert.equal(scene.backdrop.near, '')
 })
 
-test('card turns with the base, leans around its foot and stays pickable edge-on', () => {
+test('miniatures turn with their base, stay pickable side-on and tilt around the foot', () => {
   const scene = initialScene(board), token = scene.pieces[0]
   const over = { drag: {}, committing: {}, live: { moving: [] } }
   const pose = camera => poses({ board, scene, gm: true }, over, scene.grid, camera).find(p => p.t.id === token.id)
@@ -105,11 +105,28 @@ test('card turns with the base, leans around its foot and stays pickable edge-on
         assert.ok(Math.abs(det) > .11)
         approx(bodyOffset({ x: p.center.x + a * 10, y: p.center.y + b * 10 }, p), { x: 10, y: 0 })
       }
-      if (rotation === 45 && tilt === 0) assert.ok(Math.abs(p.lean.a) < .2)
-      if (rotation === 135 && tilt === 0) assert.ok(p.lean.a < -.99)
+      if (!tilt) for (let yaw = 0; yaw < 360; yaw += 45) {
+        const upright = pose({ ...cam, yaw })
+        const angle = (yaw + rotation) * Math.PI / 180
+        const { a, b } = upright.lean || { a: 1, b: 0 }
+        assert.ok(Math.abs(a) >= .34)
+        assert.ok(Math.abs(Math.abs(a) - Math.max(.34, Math.abs(Math.cos(angle)))) < 1e-7)
+        assert.ok(Math.abs(b - Math.sin(angle) * projection(cam).squash) < 1e-7)
+        if ((yaw + rotation) % 360 === 180) assert.ok(a < -.99)
+        approx(upright.center, upright.body)
+        approx(bodyOffset({ x: upright.body.x + 18 * a, y: upright.body.y + 18 * b - 7 }, upright), { x: 18, y: -7 })
+      }
       assert.equal(pose({ ...cam, pitch: 90 }).lean, undefined)
     }
   }
+})
+
+test('solid bases are the default and switching style does not alter projection', () => {
+  assert.equal(defaultView().lightBase, false)
+  const solid = projection(cam), light = projection({ ...cam, lightBase: true })
+  assert.equal(solid.lightBase, false)
+  assert.equal(light.lightBase, true)
+  assert.deepEqual(solid.matrix, light.matrix)
 })
 
 test('altitude moves only the displayed piece, not its light, wall collision or ground anchor', () => {
