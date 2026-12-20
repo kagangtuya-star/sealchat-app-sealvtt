@@ -20,6 +20,10 @@ apps/sealchat-vtt/
 │   ├── interaction.ts      # Canvas pointer, keyboard, selection & drag lease controller
 │   ├── render.ts           # Canvas 2D board, fog, token & mark renderer
 │   ├── projection.ts       # Orthographic camera, inverse mapping and shared token layout
+│   ├── terrain.ts          # Height encoding, independent lattice and surface sampling
+│   ├── terrainBrush.ts     # Strokes, stairs, diagonal cuts and region selection
+│   ├── terrainMesh.ts      # Chunk meshing, ray picking and wall splitting
+│   ├── terrainRender.ts    # Layered faces, contact shadows and cutaway
 │   ├── diorama.ts          # Bases, ground shadows, clipped wall surfaces and door animation
 │   ├── spatial.ts          # Spatial ruler, projected volumes and containment tests
 │   ├── weather.ts          # Procedural animated weather particle & cloud engine
@@ -72,7 +76,9 @@ Permissions are resolved strictly from `ctx.executionUser`—client-supplied rol
 ### Storage Limits & Runtime Semantics
 - **Scene Storage (`backend/worker.ts`)**: Up to **150 tokens** and **350 marks** per scene; conservative serialized size under **88,000 bytes**, automatically sharded copy-on-write (`part:<id>:<offset>`) above **58,000 bytes**. Because scenes contain private data, they are never stored in public `state`.
 - **Catalog Storage**: Conservative serialized size under **65,000 bytes**; nested token folders up to 5 levels and 100 folders total. Deleting shared assets checks active scene references without deleting underlying attachments; updating a map's default grid template does not overwrite existing channel scenes.
-- **Personal Undo History**: Tracks the last **32** piece/mark edits per user in worker memory (non-persistent across worker recycles).
+- **Terrain**: `scene.terrain` stores a fixed square lattice, version and compressed heights. The initial cell width doubles as needed to stay under 100,000 cells; encoded data is capped at 48,000 ASCII characters. GM strokes are versioned. Players receive cells with visible or explored centres, subject to manual fog. The 160-pixel token displacement limit does not apply to ground height.
+- **Terrain rendering**: `patternScale` is an integer from 50 to 200, defaulting to 100 for old scenes. Below 12 CSS pixels per cell, faces use batched shading. Complex static scenes cache by immutable snapshot, camera, viewport and tint; live vision and edits bypass reuse. Cutaway uses only fog-composited pixels, up to four 512×512 patches per frame. Step transitions take 135 ms, affect display only and respect reduced motion.
+- **Personal Undo History**: Tracks the last **32** piece, mark and terrain edits per user in worker memory (non-persistent across worker recycles).
 - **Realtime Drag Leases**: Dragging acquires a `lock` RPC lease (expires 5 seconds after the last drag update), streams coalesced previews via `client.realtime`, and commits reliably via `batch` RPC with `gesture` ID and object `version`. Hidden drags and occluded signals broadcast only to `managers` (ignored by GMs in Player Preview); map switches, reconnects, and revision changes clear transient previews.
 - **Collaborative Notebook (`backend/notes.ts`, `src/ot.ts`, `src/markdown.ts`)**: Stored per channel under `note:<channel>:pl|gm` and `note:<channel>:me:<user>`, with personal styling in `noteprefs:<user>`. Conservative limits: **36,000 bytes** max per page and **60,000 bytes** max for document + edit log. Pushes use storage CAS ordering and OT transformation with idempotent edit-ID retries; clients behind the trimmed log fall back to three-way merge resync. `vtt.notes` signals carry only `{ doc, rev }`, keeping GM and private content out of broadcasts. Markdown rendering escapes HTML first and restricts links/images to `http(s)` and `mailto`.
 - **Differences from Legacy**: Reference upstream is `kagangtuya-star/owlbear-rodeo-legacy` (`ae29c0b67af928790e74b549d20eac3`). Removes the React/Konva host, standalone Node relay, TensorFlow, WebRTC, audio streaming, standalone rooms/accounts, and grid auto-detection. Fog masks sample at 144 cells along the longest board edge; raw base map images are still loaded by the browser and are not encrypted by canvas masks.
@@ -98,6 +104,9 @@ npm --prefix apps/sealchat-vtt run validate
 
 # Run headless RPC, permissions, weather, and notebook OT test suite
 npm --prefix apps/sealchat-vtt test -- --json
+
+# Geometry only: 200×200 field, 100 tokens and 1,000 wall segments (not browser FPS)
+node apps/sealchat-vtt/dev/terrain.bench.mjs
 
 # Run Node multi-client integration suite (hidden drags, stale gestures, 12-client concurrency, restart recovery)
 node apps/sealchat-vtt/dev/integration.mjs $cli
