@@ -43,6 +43,7 @@ export type Effect = keyof typeof effects
 export const ringStyles = { none: '无环', solid: '实线', double: '双环', dashed: '分段', dotted: '点阵' }
 export type RingStyle = keyof typeof ringStyles
 export type Bar = { name: string; value: number; max: number; color: string; private?: boolean }
+export const maxTokenTilt = 180
 export type Piece = Point & {
   aspect?: number
   // Empty: framed badge. "token": uncropped token. Otherwise an attachment URL.
@@ -54,6 +55,7 @@ export type Piece = Point & {
   name: string
   size: number
   rotation: number
+  tilt?: number
   layer: number
   color: string
   ring?: RingStyle
